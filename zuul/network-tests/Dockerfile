@@ -30,7 +30,6 @@ RUN apt-get update;\
         tcpdump\
         valgrind\
         wget\
-        socat \
         strace \
         linux-tools-common \
         linux-tools-generic \
@@ -56,10 +55,6 @@ RUN echo 'SendEnv *' > /etc/ssh/ssh_config.d/vsomeip.conf;\
 RUN ssh-keygen -q -b 1024 -f ~/.ssh/id_rsa -t rsa -N '';\
     install -DTm0400 ~/.ssh/id_rsa.pub ~/.ssh/authorized_keys;\
     install -DTm0400 ~/.ssh/id_rsa /commonapi_main/lxc-config/.ssh/mgc_lxc/rsa_key_file.pub
-
-# Add ssh_config to the container
-COPY zuul/network-tests/ssh_config /root/.ssh/config
-RUN chown root:root /root/.ssh/config && chmod 600 /root/.ssh/config
 
 # Hard-coded path used in the tests' scripts
 RUN ln -s /home/build /vsomeip_lib
