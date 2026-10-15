@@ -229,7 +229,6 @@ private:
 public:
     void on_resend_provided_events_response(pending_remote_offer_id_t _id);
     client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major);
-    std::set<client_t> find_local_clients(service_t _service, instance_t _instance, major_version_t _major);
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 

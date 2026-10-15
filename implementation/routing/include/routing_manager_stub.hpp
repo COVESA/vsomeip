@@ -79,7 +79,6 @@ public:
     bool contained_in_routing_info_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                             minor_version_t _minor) const;
     bool send_ping(client_t _client);
-    void handle_credentials(const client_t _client, std::set<protocol::service>& _requests);
     void handle_requests(const client_t _client, std::set<protocol::service>& _requests);
 
     void deregister_client(client_t _client);
@@ -137,6 +136,9 @@ private:
     void on_deregister_application(client_t _client);
 
     void on_offered_service_request(client_t _client, offer_type_e _offer_type);
+
+    // Whether _requester needs the credentials of _provider to accept its connections.
+    bool is_credentials_needed(const std::optional<vsomeip_sec_client_t>& _provider, client_t _requester) const;
 
     void remove_pending_requests_unlocked(pending_request_removal_type_e _removal_type, client_t _client, service_t _service = ANY_SERVICE,
                                           instance_t _instance = ANY_INSTANCE);

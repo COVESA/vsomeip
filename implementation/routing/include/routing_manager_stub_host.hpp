@@ -85,8 +85,6 @@ public:
 
     virtual void on_resend_provided_events_response(pending_remote_offer_id_t _id) = 0;
 
-    virtual std::set<client_t> find_local_clients(service_t _service, instance_t _instance, major_version_t _major) = 0;
-
     virtual bool is_subscribe_to_any_event_allowed(const vsomeip_sec_client_t* _sec_client, client_t _client, service_t _service,
                                                    instance_t _instance, major_version_t _major, eventgroup_t _eventgroup) = 0;
 

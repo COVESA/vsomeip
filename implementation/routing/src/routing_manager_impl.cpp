@@ -112,11 +112,6 @@ std::string routing_manager_impl::get_client_info(client_t _client) const {
     return its_info.str();
 }
 
-std::set<client_t> routing_manager_impl::find_local_clients(service_t _service, instance_t _instance, major_version_t _major) {
-    std::scoped_lock its_lock(services_state_mutex_);
-    return local_services_table_.find_clients(_service, _instance, _major);
-}
-
 client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) {
     std::scoped_lock its_lock(services_state_mutex_);
     return find_local_provider(_service, _instance, _major, its_lock);

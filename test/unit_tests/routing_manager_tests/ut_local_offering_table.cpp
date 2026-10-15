@@ -32,9 +32,6 @@ protected:
 TEST_F(local_offering_table_test, empty_table_queries) {
     EXPECT_EQ(table_.find_client(0x1111, 0x1, 0x2), VSOMEIP_ROUTING_CLIENT);
     EXPECT_FALSE(table_.find_entry(0x1111, 0x1, ANY_MAJOR).has_value());
-    EXPECT_TRUE(table_.find_clients(0x1111, 0x1, 0x1).empty());
-    EXPECT_TRUE(table_.find_clients(0x1111, 0x2, ANY_MAJOR).empty());
-    EXPECT_TRUE(table_.find_clients(0x1111, ANY_INSTANCE, ANY_MAJOR).empty());
     EXPECT_FALSE(table_.is_available(0x1111, 0x1, 0x1));
     EXPECT_FALSE(table_.remove(0x1111, 0x1, 0x3));
 }
@@ -155,45 +152,6 @@ TEST_F(local_offering_table_test, remove_keeps_other_version) {
     auto kept = table_.find_entry(0x1111, 0x1, 0x3);
     ASSERT_TRUE(kept.has_value());
     EXPECT_EQ(*kept, make_entry(0x1111, 0x1, 0x3, 0x3, 0x11));
-}
-
-// ---------------------------------------------------------------------------
-// find_clients()
-// ---------------------------------------------------------------------------
-TEST_F(local_offering_table_test, find_clients_concrete_instance) {
-    table_.add(0x1111, 0x1, 0x2, 0x3, 0x10);
-    EXPECT_EQ(table_.find_clients(0x1111, 0x1, 0x2), (std::set<client_t>{0x10}));
-    EXPECT_EQ(table_.find_clients(0x1111, 0x1, ANY_MAJOR), (std::set<client_t>{0x10}));
-    EXPECT_EQ(table_.find_clients(0x1111, 0x1, 0x1), (std::set<client_t>{}));
-}
-
-TEST_F(local_offering_table_test, find_clients_any_instance_collects_all) {
-    table_.add(0x1111, 0x1, 0x2, 0x3, 0x10);
-    table_.add(0x1111, 0x2, 0x2, 0x3, 0x11);
-    table_.add(0x1111, 0x3, 0x2, 0x3, 0x12);
-
-    EXPECT_EQ(table_.find_clients(0x1111, ANY_INSTANCE, ANY_MAJOR), (std::set<client_t>{0x10, 0x11, 0x12}));
-}
-
-TEST_F(local_offering_table_test, find_clients_any_instance_deduplicates) {
-    table_.add(0x1111, 0x1, 0x2, 0x3, 0x10);
-    table_.add(0x1111, 0x2, 0x2, 0x3, 0x10);
-
-    EXPECT_EQ(table_.find_clients(0x1111, ANY_INSTANCE, ANY_MAJOR), (std::set<client_t>{0x10}));
-}
-
-TEST_F(local_offering_table_test, find_clients_concrete_instance_collects_every_major) {
-    table_.add(0x1111, 0x1, 0x1, 0x3, 0x10);
-    table_.add(0x1111, 0x1, 0x2, 0x3, 0x11);
-
-    EXPECT_EQ(table_.find_clients(0x1111, 0x1, ANY_MAJOR), (std::set<client_t>{0x10, 0x11}));
-    EXPECT_EQ(table_.find_clients(0x1111, 0x1, 0x2), (std::set<client_t>{0x11}));
-}
-
-TEST_F(local_offering_table_test, find_clients_unknown_service_is_empty) {
-    table_.add(0x1111, 0x1, 0x2, 0x3, 0x10);
-    EXPECT_TRUE(table_.find_clients(0x2222, ANY_INSTANCE, ANY_MAJOR).empty());
-    EXPECT_TRUE(table_.find_clients(0x1111, 0x9, ANY_MAJOR).empty());
 }
 
 // ---------------------------------------------------------------------------

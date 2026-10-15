@@ -48,6 +48,7 @@ target_link_libraries(fake_socket_helpers
 set (TEST_SUITES
     stress_routing_info_server_reconnects
     stress_routing_info_server_reoffers
+    stress_request_credentials_consistency
     test_boardnet
     test_connection_control
     test_connection_restoration
@@ -66,6 +67,7 @@ set (TEST_SUITES
     test_send_offer_check
     test_protocol_messages
     test_registration_ordering
+    test_request_credentials
     test_remote_host_restart
     test_remote_offer_endpoint_change
     test_sd_protocol

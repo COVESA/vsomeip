@@ -567,10 +567,6 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
                                   << " ~> skip message!";
                 }
             }
-            if (configuration_->is_security_enabled()) {
-                handle_credentials(its_client, its_allowed_requests);
-            }
-
             handle_requests(its_client, its_allowed_requests);
         } else {
             VSOMEIP_ERROR_P << "Request service deserialization failed, memory: " << utility::dump(_data, _size);
@@ -834,9 +830,6 @@ void routing_manager_stub::on_offer_service_unlocked(client_t _client, service_t
                  << static_cast<int>(_major) << "." << _minor << "]";
 
     offered_services_.add(_service, _instance, _major, _minor, _client);
-    if (configuration_->is_security_enabled()) {
-        distribute_credentials(_client, _service, _instance);
-    }
     inform_requesters(_client, _service, _instance, _major, _minor, protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE);
 }
 
@@ -907,23 +900,13 @@ void routing_manager_stub::send_client_routing_info(const client_t _target, std:
     }
 }
 
-void routing_manager_stub::distribute_credentials(client_t _hoster, service_t _service, instance_t _instance) {
-    std::set<std::pair<uid_t, gid_t>> its_credentials;
-    std::set<client_t> its_requesting_clients = host_->collect_requesters(_service, _instance, ANY_MAJOR);
-
-    // search for UID / GID linked with the client ID that offers the requested services
-    if (auto const its_sec_client = find_sec_client(_hoster); its_sec_client) {
-        std::pair<uid_t, gid_t> its_uid_gid;
-        its_uid_gid.first = its_sec_client->user;
-        its_uid_gid.second = its_sec_client->group;
-        its_credentials.insert(its_uid_gid);
-        for (auto its_requesting_client : its_requesting_clients) {
-            auto const its_requester_sec_client = find_sec_client(its_requesting_client);
-            if (its_requester_sec_client && !utility::compare(*its_sec_client, *its_requester_sec_client)) {
-                send_client_credentials(its_requesting_client, its_credentials);
-            }
-        }
+bool routing_manager_stub::is_credentials_needed(const std::optional<vsomeip_sec_client_t>& _provider, client_t _requester) const {
+    // Only a local (UDS) provider is checked against the credentials when the requester connects to it.
+    if (!configuration_->is_security_enabled() || !_provider || _provider->port != VSOMEIP_SEC_PORT_UNUSED) {
+        return false;
     }
+    auto const its_requester = find_sec_client(_requester);
+    return its_requester && !utility::compare(*_provider, *its_requester);
 }
 
 void routing_manager_stub::inform_requesters(client_t _hoster, service_t _service, instance_t _instance, major_version_t _major,
@@ -954,6 +937,10 @@ void routing_manager_stub::inform_requesters(client_t _hoster, service_t _servic
             its_entry.gid_ = its_sec_client->group;
         }
         its_entry.services_.push_back({.key_ = {_service, _instance, _major}, .minor_version_ = _minor});
+        if (is_credentials_needed(its_sec_client, its_requester)) {
+            std::set<std::pair<uid_t, gid_t>> its_credentials{{its_sec_client->user, its_sec_client->group}};
+            send_client_credentials(its_requester, its_credentials);
+        }
         send_client_routing_info(its_requester, std::move(its_entry));
     }
 }
@@ -1036,9 +1023,6 @@ void routing_manager_stub::on_pong(client_t _client) {
 
         for (auto client_id : requesting_clients) {
             host_->request_service(client_id, service_id, instance_id, major, ANY_MINOR);
-            if (configuration_->is_security_enabled()) {
-                handle_credentials(client_id, requests);
-            }
             handle_requests(client_id, requests);
             VSOMEIP_INFO << "REQUEST(" << hex4(client_id) << "): [" << hex4(service_id) << "." << hex4(instance_id) << "."
                          << static_cast<int>(major) << "] processed";
@@ -1187,43 +1171,6 @@ void routing_manager_stub::deregister_client(client_t _client) {
     utility::release_client_id(configuration_->get_network(), _client);
 }
 
-void routing_manager_stub::handle_credentials(const client_t _client, std::set<protocol::service>& _requests) {
-    if (!_requests.size()) {
-        return;
-    }
-
-    // TODO: This lock seems to be hiding a possible race condition with the offerings data structure
-    std::scoped_lock const guard{offerings_mutex_};
-    std::set<std::pair<uid_t, gid_t>> its_credentials;
-    if (auto const its_requester_sec_client = find_sec_client(_client); its_requester_sec_client) {
-        // determine credentials of offering clients using current routing info
-        std::set<client_t> its_offering_clients;
-
-        // search in local clients for the offering client
-        for (auto request : _requests) {
-            std::set<client_t> its_clients;
-            its_clients = host_->find_local_clients(request.service_, request.instance_, ANY_MAJOR);
-            for (auto its_client : its_clients) {
-                its_offering_clients.insert(its_client);
-            }
-        }
-
-        // search for UID / GID linked with the client ID that offers the requested services
-        for (auto its_offering_client : its_offering_clients) {
-            auto const its_sec_client = find_sec_client(its_offering_client);
-            if (its_sec_client && its_sec_client->port == VSOMEIP_SEC_PORT_UNUSED
-                && !utility::compare(*its_sec_client, *its_requester_sec_client)) {
-                its_credentials.insert(std::make_pair(its_sec_client->user, its_sec_client->group));
-            }
-        }
-
-        // send credentials to clients
-        if (!its_credentials.empty()) {
-            send_client_credentials(_client, its_credentials);
-        }
-    }
-}
-
 void routing_manager_stub::handle_requests(const client_t _client, std::set<protocol::service>& _requests) {
 
     if (_requests.empty()) {
@@ -1231,6 +1178,9 @@ void routing_manager_stub::handle_requests(const client_t _client, std::set<prot
     }
 
     std::vector<protocol::routing_info_entry_data> its_entries;
+    std::set<std::pair<uid_t, gid_t>> its_credentials;
+    // Credentials and routing info are built from the same offered_services_ snapshot and sent within the same
+    // critical section, so they always describe the same providers.
     std::scoped_lock const guard{offerings_mutex_};
 
     for (auto const& request : _requests) {
@@ -1263,12 +1213,18 @@ void routing_manager_stub::handle_requests(const client_t _client, std::set<prot
                         its_entry.uid_ = its_sec_client->user;
                         its_entry.gid_ = its_sec_client->group;
                     }
+                    if (is_credentials_needed(its_sec_client, _client)) {
+                        its_credentials.emplace(its_sec_client->user, its_sec_client->group);
+                    }
                     its_entry.services_.push_back({.key_ = {request.service_, e.instance, e.major}, .minor_version_ = e.minor});
                     its_entries.emplace_back(std::move(its_entry));
                     return true;
                 });
     }
 
+    if (!its_credentials.empty()) {
+        send_client_credentials(_client, its_credentials);
+    }
     if (!its_entries.empty()) {
         send_client_routing_info(_client, std::move(its_entries));
     }
