@@ -116,6 +116,14 @@ struct usei_fixture : public ::testing::Test {
     void send(const boost::asio::ip::udp::endpoint& target, const std::array<std::byte, N>& data) {
         send(target, data.data(), N);
     }
+
+    // The caller must hold the `mutex_` lock
+    vsomeip_v3::udp_server_endpoint_impl::target_data_iterator_type queue_unlocked(const boost::asio::ip::udp::endpoint& _target) {
+        auto const [it, inserted] = server_->targets_.try_emplace(_target, *context_);
+        it->second.queue_.emplace_back(std::make_shared<vsomeip_v3::message_buffer_t>(16, 0), 0);
+        it->second.queue_size_ += 16;
+        return it;
+    }
 };
 
 // https://stackoverflow.com/questions/45172052/correct-way-to-initialize-a-container-of-stdbyte
@@ -441,6 +449,63 @@ TEST_F(usei_fixture, join_blocks_the_caller_for_the_duration_of_the_syscall) {
     EXPECT_EQ(multicast_join_thread_id.load(), std::this_thread::get_id());
     EXPECT_TRUE(server_->is_joined(multicast_parameters_.address().to_string()));
 
+    server_->stop(false);
+}
+
+TEST_F(usei_fixture, stop_drops_all_targets) {
+    /**
+     * 1. a target holds a queued buffer
+     * 2. the endpoint is stopped
+     * -> the target is dropped
+     **/
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    {
+        std::scoped_lock lock{server_->mutex_};
+        queue_unlocked(tester_parameters_);
+    }
+
+    // 2.
+    server_->stop(false);
+
+    std::scoped_lock lock{server_->mutex_};
+    EXPECT_TRUE(server_->targets_.empty());
+}
+
+TEST_F(usei_fixture, restart_drops_targets_queued_while_stopped) {
+    /**
+     * 1. the endpoint is stopped
+     * 2. a target with a queued buffer is added while stopped
+     * 3. the endpoint is restarted, while already stopped
+     * -> the target of 2. is dropped
+     **/
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    server_->stop(false);
+
+    // 2.
+    {
+        std::scoped_lock lock{server_->mutex_};
+        queue_unlocked(tester_parameters_);
+    }
+
+    // 3.
+    server_->restart(true);
+
+    {
+        std::scoped_lock lock{server_->mutex_};
+        EXPECT_TRUE(server_->targets_.empty());
+    }
     server_->stop(false);
 }
 

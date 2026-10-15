@@ -161,7 +161,7 @@ bool vsomeip_v3::server_endpoint_impl<Protocol>::queue_train(target_data_iterato
 }
 
 template<typename Protocol>
-bool vsomeip_v3::server_endpoint_impl<Protocol>::flush(endpoint_type /*_key*/) {
+bool vsomeip_v3::server_endpoint_impl<Protocol>::flush(endpoint_type /*_key*/, uint32_t /*_token*/) {
     return true;
 }
 
@@ -169,11 +169,21 @@ template<typename Protocol>
 void vsomeip_v3::server_endpoint_impl<Protocol>::connect_cbk(boost::system::error_code const& /*_error*/) { }
 
 template<typename Protocol>
-void vsomeip_v3::server_endpoint_impl<Protocol>::send_cbk(const endpoint_type /*_key*/, boost::system::error_code const& /*_error*/,
-                                                          size_t /*_bytes*/) { }
+void vsomeip_v3::server_endpoint_impl<Protocol>::send_cbk(const endpoint_type /*_key*/, uint32_t /*_token*/,
+                                                          boost::system::error_code const& /*_error*/, size_t /*_bytes*/) { }
 
 template<typename Protocol>
-void vsomeip_v3::server_endpoint_impl<Protocol>::flush_cbk(endpoint_type /*_key*/, const boost::system::error_code& /*_error_code*/) { }
+void vsomeip_v3::server_endpoint_impl<Protocol>::clear_targets_unlocked() {
+    targets_.clear();
+    ++targets_token_;
+}
+
+template<typename Protocol>
+void vsomeip_v3::server_endpoint_impl<Protocol>::clear_client_targets() { }
+
+template<typename Protocol>
+void vsomeip_v3::server_endpoint_impl<Protocol>::flush_cbk(endpoint_type /*_key*/, uint32_t /*_token*/,
+                                                           const boost::system::error_code& /*_error_code*/) { }
 
 template<typename Protocol>
 size_t vsomeip_v3::server_endpoint_impl<Protocol>::get_queue_size() const {

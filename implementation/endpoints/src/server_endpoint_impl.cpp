@@ -9,6 +9,7 @@
 #include <limits>
 #include <thread>
 #include <algorithm>
+#include <tuple>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -37,6 +38,8 @@ server_endpoint_impl<Protocol>::server_endpoint_impl(const std::shared_ptr<board
 
 template<typename Protocol>
 void server_endpoint_impl<Protocol>::stop(bool /*_due_to_error*/) {
+    std::scoped_lock its_lock{mutex_};
+    clear_targets_unlocked();
     clear_client_targets();
 }
 
@@ -330,6 +333,22 @@ server_endpoint_impl<Protocol>::find_or_create_target_unlocked(endpoint_type _ta
 }
 
 template<typename Protocol>
+void server_endpoint_impl<Protocol>::clear_targets_unlocked() {
+    size_t buffers{0}, queued_bytes{0}, train_bytes{0};
+    for (auto const& [_, data] : targets_) {
+        buffers += data.queue_.size();
+        queued_bytes += data.queue_size_;
+        train_bytes += get_pending_train_size(data);
+    }
+    if (buffers > 0 || train_bytes > 0) {
+        VSOMEIP_INFO_P << "Dropping outstanding messages of " << targets_.size() << " targets: queued=" << buffers << " (" << queued_bytes
+                       << " bytes), in trains=" << train_bytes << " bytes, endpoint -> " << this;
+    }
+    targets_.clear();
+    ++targets_token_;
+}
+
+template<typename Protocol>
 void server_endpoint_impl<Protocol>::schedule_train(endpoint_data_type& _data) {
 
     if (_data.has_last_departure_) {
@@ -470,11 +489,15 @@ bool server_endpoint_impl<Protocol>::queue_train(target_data_iterator_type _it, 
 }
 
 template<typename Protocol>
-bool server_endpoint_impl<Protocol>::flush(endpoint_type _key) {
+bool server_endpoint_impl<Protocol>::flush(endpoint_type _key, uint32_t _token) {
     bool has_queued(true);
     bool is_current_train(true);
 
     std::scoped_lock its_lock(mutex_);
+
+    if (_token != targets_token_) {
+        return false;
+    }
 
     auto it = targets_.find(_key);
     if (it == targets_.end()) {
@@ -526,10 +549,13 @@ void server_endpoint_impl<Protocol>::connect_cbk(boost::system::error_code const
 }
 
 template<typename Protocol>
-void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, boost::system::error_code const& _error, size_t _bytes) {
-    (void)_bytes;
-
+void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, uint32_t _token, boost::system::error_code const& _error,
+                                              [[maybe_unused]] size_t _bytes) {
     std::scoped_lock its_lock(mutex_);
+
+    if (_token != targets_token_) {
+        return;
+    }
 
     auto it = targets_.find(_key);
     if (it == targets_.end()) {
@@ -600,10 +626,10 @@ void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, boost::s
 }
 
 template<typename Protocol>
-void server_endpoint_impl<Protocol>::flush_cbk(endpoint_type _key, const boost::system::error_code& _error_code) {
+void server_endpoint_impl<Protocol>::flush_cbk(endpoint_type _key, uint32_t _token, const boost::system::error_code& _error_code) {
 
     if (!_error_code) {
-        (void)flush(_key);
+        std::ignore = flush(_key, _token);
     } else if (_error_code != boost::asio::error::operation_aborted) {
         std::scoped_lock its_lock(mutex_);
         auto it = targets_.find(_key);
@@ -658,8 +684,8 @@ void server_endpoint_impl<Protocol>::start_dispatch_timer(target_data_iterator_t
 #else
     its_data.dispatch_timer_->expires_after(std::chrono::duration_cast<std::chrono::steady_clock::duration>(its_offset));
 #endif
-    its_data.dispatch_timer_->async_wait(
-            std::bind(&server_endpoint_impl<Protocol>::flush_cbk, this->shared_from_this(), _it->first, std::placeholders::_1));
+    its_data.dispatch_timer_->async_wait([self = this->shared_from_this(), key = _it->first, token = targets_token_](
+                                                 boost::system::error_code const& _error) { self->flush_cbk(key, token, _error); });
 }
 
 template<typename Protocol>

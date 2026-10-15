@@ -212,7 +212,7 @@ void udp_server_endpoint_impl::start() {
 
 void udp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
     VSOMEIP_INFO_P << instance_name_ << "lifecycle_idx=" << lifecycle_idx_.load();
-    std::scoped_lock its_lock(sync_);
+    std::scoped_lock its_lock(mutex_, sync_);
     stop_unlocked();
     VSOMEIP_INFO_P << instance_name_ << "Done, lifecycle_idx=" << lifecycle_idx_.load();
 }
@@ -222,15 +222,9 @@ void udp_server_endpoint_impl::restart(bool _force) {
 
     VSOMEIP_INFO_P << instance_name_ << "lifecycle_idx=" << lifecycle_idx_.load();
 
-    // `mutex_` guards the targets whose sending flags are reset below, `sync_` the socket;
     std::scoped_lock its_lock(mutex_, sync_);
 
     stop_unlocked();
-
-    // reset sending flag for all targets
-    for (auto& [its_target, its_data] : targets_) {
-        its_data.is_sending_ = false;
-    }
 
     boost::system::error_code its_error;
     init_unlocked(local_, its_error);
@@ -277,7 +271,11 @@ void udp_server_endpoint_impl::start_unlocked() {
 }
 
 void udp_server_endpoint_impl::stop_unlocked() {
-    // The caller must hold the lock
+    // The caller must hold two locks: `mutex_` and `sync_`
+
+    // also when already stopped: whatever was queued since then must not leave on the next socket
+    clear_targets_unlocked();
+    clear_client_targets();
 
     if (is_stopped_) {
         VSOMEIP_INFO_P << instance_name_ << "Already stopped";
@@ -450,14 +448,15 @@ bool udp_server_endpoint_impl::send_queued_unlocked(const target_data_iterator_t
         auto its_target = _it->first;
 
         _it->second.is_sending_ = true;
-        unicast_socket_->async_send_to(boost::asio::buffer(its_buffer->data(), its_buffer->size()), its_target,
-                                       [its_me, its_buffer, its_target](const boost::system::error_code& _error, size_t _bytes) {
-                                           if (!_error && its_me->on_unicast_sent_ && !its_target.address().is_multicast()) {
-                                               its_me->on_unicast_sent_(its_buffer->data(), static_cast<uint32_t>(_bytes),
-                                                                        its_target.address());
-                                           }
-                                           its_me->send_cbk(its_target, _error, _bytes);
-                                       });
+        unicast_socket_->async_send_to(
+                boost::asio::buffer(its_buffer->data(), its_buffer->size()), its_target,
+                [its_me, its_buffer, its_target, token = targets_token_](const boost::system::error_code& _error, size_t _bytes) {
+                    if (!_error && its_me->on_unicast_sent_ && !its_target.address().is_multicast()) {
+                        its_me->on_unicast_sent_(its_buffer->data(), static_cast<uint32_t>(_bytes), its_target.address());
+                    }
+
+                    its_me->send_cbk(its_target, token, _error, _bytes);
+                });
         return true;
     } else {
         VSOMEIP_ERROR_P << instance_name_ << " Failed to cast to udp_server_endpoint_impl";

@@ -81,7 +81,7 @@ public:
     bool send(const uint8_t* _data, uint32_t _size);
     bool send(const std::vector<byte_t>& _cmd_header, const byte_t* _data, uint32_t _size);
 
-    bool flush(endpoint_type _it);
+    bool flush(endpoint_type _key, uint32_t _token);
 
     size_t get_queue_size() const;
 
@@ -90,8 +90,8 @@ public:
 
 public:
     void connect_cbk(boost::system::error_code const& _error);
-    void send_cbk(const endpoint_type _key, boost::system::error_code const& _error, size_t _bytes);
-    void flush_cbk(endpoint_type _key, const boost::system::error_code& _error_code);
+    void send_cbk(const endpoint_type _key, uint32_t _token, boost::system::error_code const& _error, size_t _bytes);
+    void flush_cbk(endpoint_type _key, uint32_t _token, const boost::system::error_code& _error_code);
 
 protected:
     // The caller must hold the `mutex_` lock
@@ -119,6 +119,9 @@ protected:
     // The caller must hold the `mutex_` lock
     target_data_iterator_type find_or_create_target_unlocked(endpoint_type _target);
 
+    // The caller must hold the `mutex_` lock
+    void clear_targets_unlocked();
+
     static clients_key_t to_clients_key(service_t its_service, method_t its_method, client_t its_client);
 
     // Sets the target endpoint of the given client.
@@ -133,6 +136,8 @@ protected:
     void clear_client_targets();
 
     target_data_type targets_;
+    // Bumped when all `targets_` are dropped, so completions issued before cannot act on new targets. Guarded by `mutex_`
+    uint32_t targets_token_{0};
 
     mutable std::mutex mutex_;
 

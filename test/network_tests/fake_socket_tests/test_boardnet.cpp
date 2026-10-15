@@ -26,11 +26,16 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace vsomeip_v3::testing {
 
@@ -1565,6 +1570,180 @@ TEST_F(length_field_too_big, length_field_too_big_udp) {
     );
     inject_message_udp(src_ep_, dst_ep_, good_request_payload);
     ASSERT_TRUE(router_one_->message_record_.wait_for_last(expected_reply_udp_)) << router_one_->message_record_.to_string();
+}
+
+/**
+ * The server ECU receives a request before it suspends and answers it only later. The response belongs to the previous
+ * cycle and must not reach the client after the resume.
+ **/
+struct response_across_suspend : public base_fake_socket_fixture {
+    interface interface_tcp_{0x1234, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_udp_{0x1235};
+    method_t method_ = 0x8001;
+
+    // a single client port: after the resume the client is back on the same port, like a peer with a fixed port
+    ecu_config ecu_one_config_ = [] {
+        ecu_config cfg{boardnet::ecu_one_config};
+        cfg.client_ports_ = client_port_config{.remote_ports_ = {30501, 30599}, .client_ports_ = {30491, 30491}};
+        return cfg;
+    }();
+    ecu_config ecu_two_config_{boardnet::ecu_two_config};
+
+    ecu_setup ecu_one_{"ecu_one", ecu_one_config_, *socket_manager_};
+    ecu_setup ecu_two_{"ecu_two", ecu_two_config_.add_interface({interface_tcp_, interface_udp_}), *socket_manager_};
+
+    app* client_{};
+    app* server_{};
+
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::vector<std::shared_ptr<vsomeip::message>> requests_;
+
+    void start(interface const& _interface) {
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_one_.start_apps();
+        ecu_two_.start_apps();
+
+        client_ = ecu_one_.router_;
+        server_ = ecu_two_.router_;
+
+        server_->get_application()->register_message_handler(_interface.instance_.service_, _interface.instance_.instance_, method_,
+                                                             [this](std::shared_ptr<vsomeip::message> const& _request) {
+                                                                 std::scoped_lock lock{mtx_};
+                                                                 requests_.push_back(_request);
+                                                                 cv_.notify_all();
+                                                             });
+        server_->offer(_interface);
+        client_->request_service(_interface.instance_);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+    }
+
+    [[nodiscard]] std::shared_ptr<vsomeip::message> await_request(size_t _count) {
+        std::unique_lock lock{mtx_};
+        if (!cv_.wait_for(lock, common::scaled_timeout(std::chrono::seconds(3)), [&] { return requests_.size() >= _count; })) {
+            return nullptr;
+        }
+        return requests_[_count - 1];
+    }
+
+    void respond(std::shared_ptr<vsomeip::message> const& _request) {
+        server_->get_application()->send(vsomeip::runtime::get()->create_response(_request));
+    }
+
+    // the routing host handles the commands of an application in order, so once this is answered it handled the previous ones
+    void await_routing_host() {
+        auto done = std::make_shared<std::promise<void>>();
+        server_->get_application()->get_offered_services_async(vsomeip::offer_type_e::OT_LOCAL, [done](auto const&) { done->set_value(); });
+        ASSERT_EQ(done->get_future().wait_for(common::scaled_timeout(std::chrono::seconds(3))), std::future_status::ready);
+    }
+
+    [[nodiscard]] message response_to(std::shared_ptr<vsomeip::message> const& _request, interface const& _interface) const {
+        return message{client_session{_request->get_client(), _request->get_session()},
+                       _interface.instance_,
+                       method_,
+                       vsomeip::message_type_e::MT_RESPONSE,
+                       {}};
+    }
+
+    void suspend(interface const& _interface) {
+        server_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(_interface.instance_)));
+    }
+
+    void resume(interface const& _interface) {
+        server_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+    }
+
+    void answered_after_resume(interface const& _interface, bool _reliable) {
+        request const req{_interface.instance_, method_, vsomeip::message_type_e::MT_REQUEST, _reliable};
+
+        // 1.
+        ASSERT_NO_FATAL_FAILURE(start(_interface));
+        client_->send_request(req);
+        auto const stale = await_request(1);
+        ASSERT_TRUE(stale);
+
+        // 2.
+        ASSERT_NO_FATAL_FAILURE(suspend(_interface));
+        ASSERT_NO_FATAL_FAILURE(resume(_interface));
+
+        // 3.
+        respond(stale);
+
+        // 4.
+        client_->send_request(req);
+        auto const fresh = await_request(2);
+        ASSERT_TRUE(fresh);
+        respond(fresh);
+
+        ASSERT_TRUE(client_->message_record_.wait_for_last(response_to(fresh, _interface))) << client_->message_record_.to_string();
+        // a leaked response of 3. would have been sent before the one of 4., so it is already recorded
+        EXPECT_FALSE(client_->message_record_.wait_for_any(response_to(stale, _interface), std::chrono::milliseconds(0)))
+                << client_->message_record_.to_string();
+    }
+};
+
+TEST_F(response_across_suspend, response_sent_while_suspended_does_not_leave_after_resume_udp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends before answering it
+     * 3. the server answers while suspended -> there is no socket to send it
+     * 4. the server ECU resumes
+     * 5. the client sends another request, which the server answers
+     * -> only the response of 5. reaches the client
+     **/
+    request const req{interface_udp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false};
+
+    // 1.
+    ASSERT_NO_FATAL_FAILURE(start(interface_udp_));
+    client_->send_request(req);
+    auto const stale = await_request(1);
+    ASSERT_TRUE(stale);
+
+    // 2.
+    ASSERT_NO_FATAL_FAILURE(suspend(interface_udp_));
+
+    // 3.
+    respond(stale);
+    ASSERT_NO_FATAL_FAILURE(await_routing_host());
+
+    // 4.
+    ASSERT_NO_FATAL_FAILURE(resume(interface_udp_));
+
+    // 5.
+    client_->send_request(req);
+    auto const fresh = await_request(2);
+    ASSERT_TRUE(fresh);
+    respond(fresh);
+
+    ASSERT_TRUE(client_->message_record_.wait_for_last(response_to(fresh, interface_udp_))) << client_->message_record_.to_string();
+    // a leaked response of 3. would have been sent before the one of 5., so it is already recorded
+    EXPECT_FALSE(client_->message_record_.wait_for_any(response_to(stale, interface_udp_), std::chrono::milliseconds(0)))
+            << client_->message_record_.to_string();
+}
+
+TEST_F(response_across_suspend, request_of_previous_cycle_answered_after_resume_is_not_delivered_udp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends and resumes before answering it
+     * 3. the server answers the request of 1.
+     * 4. the client sends another request, which the server answers
+     * -> only the response of 4. reaches the client
+     **/
+    answered_after_resume(interface_udp_, false);
+}
+
+TEST_F(response_across_suspend, request_of_previous_cycle_answered_after_resume_is_not_delivered_tcp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends and resumes before answering it
+     * 3. the server answers the request of 1.
+     * 4. the client sends another request, which the server answers
+     * -> only the response of 4. reaches the client
+     **/
+    answered_after_resume(interface_tcp_, true);
 }
 
 TEST_F(length_field_too_big, direct_consume_multicast) {

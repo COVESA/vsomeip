@@ -137,7 +137,7 @@ void tcp_server_endpoint_impl::start() {
     VSOMEIP_INFO_P << instance_name_ << "Done";
 }
 
-void tcp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
+void tcp_server_endpoint_impl::stop(bool _due_to_error) {
     VSOMEIP_INFO_P << instance_name_;
 
     connections_t conns;
@@ -162,6 +162,8 @@ void tcp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
     }
 
     conns.clear(); // release outside of held mutexes; `tsei::~connection` is non-trivial
+
+    tcp_server_endpoint_base_impl::stop(_due_to_error);
 
     VSOMEIP_INFO_P << instance_name_ << "Done";
 }
@@ -616,8 +618,9 @@ bool tcp_server_endpoint_impl::connection::send_queued(const target_data_iterato
                                    its_session, std::chrono::steady_clock::now()),
                          // Capture its_buffer by value to guarantee the vector stays alive for the entire
                          // duration of the async write.
-                         [its_buffer, its_server, remote = _it->first](const boost::system::error_code& _error, size_t _bytes) {
-                             its_server->send_cbk(remote, _error, _bytes);
+                         [its_buffer, its_server, remote = _it->first,
+                          token = its_server->targets_token_](const boost::system::error_code& _error, size_t _bytes) {
+                             its_server->send_cbk(remote, token, _error, _bytes);
                          });
 
     return true;
