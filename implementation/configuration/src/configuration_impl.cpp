@@ -1194,7 +1194,7 @@ std::map<plugin_type_e, std::set<std::string>> configuration_impl::load_plugins(
                         for (auto n = m->second.begin(); n != m->second.end(); ++n) {
                             std::string its_additional_inner_key(n->first);
                             std::string its_additional_inner_value(n->second.data());
-                            plugins_additional_[_application_name][its_name][its_additional_inner_key] = its_additional_inner_value;
+                            plugins_additional_[{_application_name, its_name}][its_additional_inner_key] = its_additional_inner_value;
                         }
                     }
                 }
@@ -2117,28 +2117,28 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
             if (its_service->unicast_address_ == default_unicast_) {
                 // local services
                 if (its_service->reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[unicast_.to_string()][its_service->reliable_][its_service->service_instance_.service] =
+                    services_by_ip_port_[{unicast_.to_string(), its_service->reliable_, its_service->service_instance_.service}] =
                             its_service;
                 }
                 if (its_service->unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[unicast_.to_string()][its_service->unreliable_][its_service->service_instance_.service] =
+                    services_by_ip_port_[{unicast_.to_string(), its_service->unreliable_, its_service->service_instance_.service}] =
                             its_service;
                     // This is necessary as all udp server endpoints listen on
                     // INADDR_ANY instead of a specific address
-                    services_by_ip_port_[boost::asio::ip::address_v4::any().to_string()][its_service->unreliable_]
-                                        [its_service->service_instance_.service] = its_service;
-                    services_by_ip_port_[boost::asio::ip::address_v6::any().to_string()][its_service->unreliable_]
-                                        [its_service->service_instance_.service] = its_service;
+                    services_by_ip_port_[{boost::asio::ip::address_v4::any().to_string(), its_service->unreliable_,
+                                          its_service->service_instance_.service}] = its_service;
+                    services_by_ip_port_[{boost::asio::ip::address_v6::any().to_string(), its_service->unreliable_,
+                                          its_service->service_instance_.service}] = its_service;
                 }
             } else {
                 // remote services
                 if (its_service->reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[its_service->unicast_address_][its_service->reliable_][its_service->service_instance_.service] =
+                    services_by_ip_port_[{its_service->unicast_address_, its_service->reliable_, its_service->service_instance_.service}] =
                             its_service;
                 }
                 if (its_service->unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[its_service->unicast_address_][its_service->unreliable_][its_service->service_instance_.service] =
-                            its_service;
+                    services_by_ip_port_[{its_service->unicast_address_, its_service->unreliable_,
+                                          its_service->service_instance_.service}] = its_service;
                 }
             }
         }
@@ -2587,7 +2587,7 @@ void configuration_impl::load_payload_sizes(const configuration_element& _elemen
                         max_configured_message_size_ = its_message_size;
                     }
 
-                    message_sizes_[its_unicast][its_port] = its_message_size;
+                    message_sizes_[{its_unicast, its_port}] = its_message_size;
                 }
             }
             if (max_local_message_size_ != 0 && max_configured_message_size_ != 0
@@ -3420,15 +3420,8 @@ std::shared_ptr<service> configuration_impl::find_service(service_t _service, co
 
     std::shared_ptr<service> its_service;
 
-    auto find_address = services_by_ip_port_.find(_address);
-    if (find_address != services_by_ip_port_.end()) {
-        auto find_port = find_address->second.find(_port);
-        if (find_port != find_address->second.end()) {
-            auto find_service = find_port->second.find(_service);
-            if (find_service != find_port->second.end()) {
-                its_service = find_service->second;
-            }
-        }
+    if (auto found_service = services_by_ip_port_.find({_address, _port, _service}); found_service != services_by_ip_port_.end()) {
+        its_service = found_service->second;
     }
 
     return its_service;
@@ -3467,12 +3460,8 @@ uint32_t configuration_impl::get_max_message_size_local() const {
 }
 
 uint32_t configuration_impl::get_max_message_size_reliable(const std::string& _address, uint16_t _port) const {
-    const auto its_address = message_sizes_.find(_address);
-    if (its_address != message_sizes_.end()) {
-        const auto its_port = its_address->second.find(_port);
-        if (its_port != its_address->second.end()) {
-            return its_port->second;
-        }
+    if (const auto found_size = message_sizes_.find({_address, _port}); found_size != message_sizes_.end()) {
+        return found_size->second;
     }
     return (max_reliable_message_size_ == 0)
             ? ((VSOMEIP_MAX_TCP_MESSAGE_SIZE == 0) ? DEFAULT_MAX_MESSAGE_SIZE : VSOMEIP_MAX_TCP_MESSAGE_SIZE)
@@ -3602,7 +3591,7 @@ std::map<plugin_type_e, std::set<std::string>> configuration_impl::get_plugins(c
 std::map<std::string, std::string> configuration_impl::get_additional_data(const std::string& _application_name,
                                                                            const std::string& _plugin_name) {
 
-    return plugins_additional_[_application_name][_plugin_name];
+    return plugins_additional_[{_application_name, _plugin_name}];
 }
 
 bool configuration_impl::is_e2e_enabled() const {
@@ -3722,7 +3711,7 @@ void configuration_impl::load_ttl_factors(const boost::property_tree::ptree& _tr
             }
         }
         if (its_service != ILLEGAL_VALUE && its_instance != ILLEGAL_VALUE && its_ttl_factor > 0) {
-            (*_target)[its_service][its_instance] = its_ttl_factor;
+            (*_target)[{its_service, its_instance}] = its_ttl_factor;
         } else {
             VSOMEIP_ERROR << "Invalid ttl factor configuration";
         }
@@ -3738,12 +3727,8 @@ configuration::ttl_map_t configuration_impl::get_ttl_factor_subscribes() const {
 }
 
 configuration::endpoint_queue_limit_t configuration_impl::get_endpoint_queue_limit(const std::string& _address, uint16_t _port) const {
-    auto found_address = endpoint_queue_limits_.find(_address);
-    if (found_address != endpoint_queue_limits_.end()) {
-        auto found_port = found_address->second.find(_port);
-        if (found_port != found_address->second.end()) {
-            return found_port->second;
-        }
+    if (auto found_limit = endpoint_queue_limits_.find({_address, _port}); found_limit != endpoint_queue_limits_.end()) {
+        return found_limit->second;
     }
     return endpoint_queue_limit_external_;
 }
@@ -3826,7 +3811,7 @@ void configuration_impl::load_endpoint_queue_sizes(const configuration_element& 
                             continue;
                         }
 
-                        endpoint_queue_limits_[its_unicast][its_port] = its_queue_size_limit;
+                        endpoint_queue_limits_[{its_unicast, its_port}] = its_queue_size_limit;
                     }
                 }
             }

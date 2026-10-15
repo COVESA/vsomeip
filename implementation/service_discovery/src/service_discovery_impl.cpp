@@ -3056,12 +3056,8 @@ bool service_discovery_impl::is_subscribed(const std::shared_ptr<eventgroupentry
 configuration::ttl_factor_t service_discovery_impl::get_ttl_factor(service_t _service, instance_t _instance,
                                                                    const configuration::ttl_map_t& _ttl_map) const {
     configuration::ttl_factor_t its_ttl_factor(1);
-    auto found_service = _ttl_map.find(_service);
-    if (found_service != _ttl_map.end()) {
-        auto found_instance = found_service->second.find(_instance);
-        if (found_instance != found_service->second.end()) {
-            its_ttl_factor = found_instance->second;
-        }
+    if (auto found_ttl_factor = _ttl_map.find({_service, _instance}); found_ttl_factor != _ttl_map.end()) {
+        its_ttl_factor = found_ttl_factor->second;
     }
     return its_ttl_factor;
 }
@@ -3118,14 +3114,12 @@ bool service_discovery_impl::update_remote_offer_type(service_t _service, instan
         }
 
         for (const auto& its_address : its_current_addresses) {
-            const auto found_address = remote_offers_by_ip_.find(its_address);
-            if (found_address == remote_offers_by_ip_.end()) {
-                continue;
-            }
-            for (auto it_port = found_address->second.begin(); it_port != found_address->second.end();) {
+            for (auto it_port = remote_offers_by_ip_.lower_bound({its_address, false, 0});
+                 it_port != remote_offers_by_ip_.end() && std::get<0>(it_port->first) == its_address;) {
+                const auto& [its_offer_address, its_reliable, its_port] = it_port->first;
                 bool is_current_endpoint(false);
                 for (const auto& its_endpoint : its_current_endpoints) {
-                    if (its_endpoint.first == its_address && its_endpoint.second == it_port->first) {
+                    if (its_endpoint.first == its_address && its_endpoint.second == std::make_pair(its_reliable, its_port)) {
                         is_current_endpoint = true;
                         break;
                     }
@@ -3134,27 +3128,24 @@ bool service_discovery_impl::update_remote_offer_type(service_t _service, instan
                     it_port->second.erase(its_service_instance);
                 }
                 if (it_port->second.empty()) {
-                    it_port = found_address->second.erase(it_port);
+                    it_port = remote_offers_by_ip_.erase(it_port);
                 } else {
                     ++it_port;
                 }
-            }
-            if (found_address->second.empty()) {
-                remote_offers_by_ip_.erase(found_address);
             }
         }
     }
 
     switch (_offer_type) {
     case reliability_type_e::RT_UNRELIABLE:
-        remote_offers_by_ip_[_unreliable_address][std::make_pair(false, _unreliable_port)].insert(its_service_instance);
+        remote_offers_by_ip_[{_unreliable_address, false, _unreliable_port}].insert(its_service_instance);
         break;
     case reliability_type_e::RT_RELIABLE:
-        remote_offers_by_ip_[_reliable_address][std::make_pair(true, _reliable_port)].insert(its_service_instance);
+        remote_offers_by_ip_[{_reliable_address, true, _reliable_port}].insert(its_service_instance);
         break;
     case reliability_type_e::RT_BOTH:
-        remote_offers_by_ip_[_unreliable_address][std::make_pair(false, _unreliable_port)].insert(its_service_instance);
-        remote_offers_by_ip_[_reliable_address][std::make_pair(true, _reliable_port)].insert(its_service_instance);
+        remote_offers_by_ip_[{_unreliable_address, false, _unreliable_port}].insert(its_service_instance);
+        remote_offers_by_ip_[{_reliable_address, true, _reliable_port}].insert(its_service_instance);
         break;
     case reliability_type_e::RT_UNKNOWN:
     default:
@@ -3173,18 +3164,9 @@ void service_discovery_impl::remove_remote_offer_type(service_t _service, instan
     remote_offer_types_.erase(its_service_instance.service_info);
 
     auto delete_from_remote_offers_by_ip = [&](const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) {
-        const auto found_address = remote_offers_by_ip_.find(_address);
-        if (found_address != remote_offers_by_ip_.end()) {
-            auto found_port = found_address->second.find(std::make_pair(_reliable, _port));
-            if (found_port != found_address->second.end()) {
-                if (found_port->second.erase(its_service_instance)) {
-                    if (found_port->second.empty()) {
-                        found_address->second.erase(found_port);
-                        if (found_address->second.empty()) {
-                            remote_offers_by_ip_.erase(found_address);
-                        }
-                    }
-                }
+        if (auto found_port = remote_offers_by_ip_.find({_address, _reliable, _port}); found_port != remote_offers_by_ip_.end()) {
+            if (found_port->second.erase(its_service_instance) && found_port->second.empty()) {
+                remote_offers_by_ip_.erase(found_port);
             }
         }
     };
@@ -3198,28 +3180,19 @@ void service_discovery_impl::remove_remote_offer_type(service_t _service, instan
 
 void service_discovery_impl::remove_remote_offer_type_by_ip(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) {
     std::scoped_lock its_lock(remote_offer_types_mutex_);
-    const auto found_address = remote_offers_by_ip_.find(_address);
-    if (found_address != remote_offers_by_ip_.end()) {
-        if (_port == ANY_PORT) {
-            for (const auto& port : found_address->second) {
-                for (const auto& si : port.second) {
-                    remote_offer_types_.erase(si.service_info);
-                }
+    if (_port == ANY_PORT) {
+        auto it_port = remote_offers_by_ip_.lower_bound({_address, false, 0});
+        while (it_port != remote_offers_by_ip_.end() && std::get<0>(it_port->first) == _address) {
+            for (const auto& si : it_port->second) {
+                remote_offer_types_.erase(si.service_info);
             }
-            remote_offers_by_ip_.erase(_address);
-        } else {
-            const auto its_port_reliability = std::make_pair(_reliable, _port);
-            const auto found_port = found_address->second.find(its_port_reliability);
-            if (found_port != found_address->second.end()) {
-                for (const auto& si : found_port->second) {
-                    remote_offer_types_.erase(si.service_info);
-                }
-                found_address->second.erase(found_port);
-                if (found_address->second.empty()) {
-                    remote_offers_by_ip_.erase(found_address);
-                }
-            }
+            it_port = remote_offers_by_ip_.erase(it_port);
         }
+    } else if (const auto found_port = remote_offers_by_ip_.find({_address, _reliable, _port}); found_port != remote_offers_by_ip_.end()) {
+        for (const auto& si : found_port->second) {
+            remote_offer_types_.erase(si.service_info);
+        }
+        remote_offers_by_ip_.erase(found_port);
     }
 }
 
@@ -3232,16 +3205,12 @@ bool service_discovery_impl::set_offer_multicast_state(service_t _service, insta
 
     auto check_offer_info = [this, &was_unicast, _received_via_multicast](const boost::asio::ip::address& address, bool reliable,
                                                                           port_t port, service_t service_id, instance_t instance_id) {
-        auto found_address = remote_offers_by_ip_.find(address);
-        if (found_address != remote_offers_by_ip_.end()) {
-            auto found_port = found_address->second.find(std::make_pair(reliable, port));
-            if (found_port != found_address->second.end()) {
-                auto found_offer_info = found_port->second.find({service_id, instance_id});
-                if (found_offer_info != found_port->second.end()) {
-                    if (!found_offer_info->offer_received_via_multicast) {
-                        was_unicast = true;
-                        found_offer_info->offer_received_via_multicast = _received_via_multicast;
-                    }
+        if (auto found_port = remote_offers_by_ip_.find({address, reliable, port}); found_port != remote_offers_by_ip_.end()) {
+            auto found_offer_info = found_port->second.find({service_id, instance_id});
+            if (found_offer_info != found_port->second.end()) {
+                if (!found_offer_info->offer_received_via_multicast) {
+                    was_unicast = true;
+                    found_offer_info->offer_received_via_multicast = _received_via_multicast;
                 }
             }
         }

@@ -397,7 +397,8 @@ private:
         bool operator<(const remote_offer_info_t& other) const { return service_info < other.service_info; }
     };
 
-    std::map<boost::asio::ip::address, std::map<std::pair<bool, uint16_t>, std::set<remote_offer_info_t>>> remote_offers_by_ip_;
+    // (address, reliable, port); ordered, as offers are also handled per address
+    std::map<std::tuple<boost::asio::ip::address, bool, uint16_t>, std::set<remote_offer_info_t>> remote_offers_by_ip_;
 
     std::mutex handlers_mutex_;
     reboot_notification_handler_t reboot_notification_handler_;

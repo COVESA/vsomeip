@@ -214,7 +214,7 @@ public:
 
     // TTL factor
     typedef uint32_t ttl_factor_t;
-    typedef std::map<service_t, std::map<instance_t, ttl_factor_t>> ttl_map_t;
+    typedef std::map<std::pair<service_t, instance_t>, ttl_factor_t> ttl_map_t;
     virtual ttl_map_t get_ttl_factor_offers() const = 0;
     virtual ttl_map_t get_ttl_factor_subscribes() const = 0;
 

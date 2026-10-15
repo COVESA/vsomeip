@@ -460,10 +460,8 @@ protected:
     mutable std::mutex services_mutex_;
     service_instance_map<std::shared_ptr<service>> services_;
 
-    std::map<std::string, // IP
-             std::map<uint16_t, // port
-                      std::map<service_t, std::shared_ptr<service>>>>
-            services_by_ip_port_;
+    // (IP, port, service)
+    std::map<std::tuple<std::string, uint16_t, service_t>, std::shared_ptr<service>> services_by_ip_port_;
 
     std::set<suppress_t> suppress_events_;
     bool is_suppress_events_enabled_;
@@ -494,7 +492,8 @@ protected:
 
     std::map<std::string, std::set<uint16_t>> magic_cookies_;
 
-    std::map<std::string, std::map<uint16_t, uint32_t>> message_sizes_;
+    // (IP, port)
+    std::map<std::pair<std::string, uint16_t>, uint32_t> message_sizes_;
     uint32_t max_configured_message_size_;
     uint32_t max_local_message_size_;
     uint32_t max_reliable_message_size_;
@@ -585,7 +584,8 @@ protected:
 
     debounce_configuration_t debounces_;
 
-    std::map<std::string, std::map<uint16_t, endpoint_queue_limit_t>> endpoint_queue_limits_;
+    // (IP, port)
+    std::map<std::pair<std::string, uint16_t>, endpoint_queue_limit_t> endpoint_queue_limits_;
     endpoint_queue_limit_t endpoint_queue_limit_external_;
     endpoint_queue_limit_t endpoint_queue_limit_local_;
 
@@ -625,7 +625,8 @@ protected:
 
     std::string path_;
 
-    std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> plugins_additional_;
+    // (application, plugin) -> additional key/value data
+    std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> plugins_additional_;
 
     bool is_security_enabled_;
     bool is_security_external_;
