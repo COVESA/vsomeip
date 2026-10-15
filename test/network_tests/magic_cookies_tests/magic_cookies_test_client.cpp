@@ -140,20 +140,14 @@ public:
                 // NOTE: scope is intentional, need some care not to hold these internal locks for any amount of time
                 {
                     std::scoped_lock its_lock{its_routing->get_endpoint_manager()->endpoint_mutex_};
-                    for (const auto& its_address : its_routing->get_endpoint_manager()->client_endpoints_) {
-                        for (const auto& its_port : its_address.second) {
-                            for (const auto& its_reliability : its_port.second) {
-                                for (const auto& its_partition : its_reliability.second) {
-                                    if (auto endpoint = dynamic_cast<vsomeip::tcp_client_endpoint_impl*>(its_partition.second.get())) {
-                                        std::scoped_lock its_inner_lock{endpoint->socket_mutex_};
-                                        // was a message just sent? reset the timer!
-                                        if (endpoint->last_cookie_sent_ > std::chrono::steady_clock::now() - 5s) {
-                                            endpoint->last_cookie_sent_ = std::chrono::steady_clock::now() - 11s;
-                                            VSOMEIP_INFO << "Reset cookie timer";
-                                            return;
-                                        }
-                                    }
-                                }
+                    for (const auto& [its_key, its_endpoint] : its_routing->get_endpoint_manager()->client_endpoints_) {
+                        if (auto endpoint = dynamic_cast<vsomeip::tcp_client_endpoint_impl*>(its_endpoint.get())) {
+                            std::scoped_lock its_inner_lock{endpoint->socket_mutex_};
+                            // was a message just sent? reset the timer!
+                            if (endpoint->last_cookie_sent_ > std::chrono::steady_clock::now() - 5s) {
+                                endpoint->last_cookie_sent_ = std::chrono::steady_clock::now() - 11s;
+                                VSOMEIP_INFO << "Reset cookie timer";
+                                return;
                             }
                         }
                     }

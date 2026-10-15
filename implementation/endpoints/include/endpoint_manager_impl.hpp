@@ -196,17 +196,23 @@ private:
 
     versioned_service_instance_map<std::map<bool, std::shared_ptr<boardnet_endpoint>>> remote_services_;
 
-    using client_endpoints_t = std::map<boost::asio::ip::address,
-                                        std::map<uint16_t, std::map<bool, std::map<partition_id_t, std::shared_ptr<boardnet_endpoint>>>>>;
+    // (remote address, remote port, reliable, partition)
+    using client_endpoint_key_t = std::tuple<boost::asio::ip::address, uint16_t, bool, partition_id_t>;
+    using client_endpoints_t = std::map<client_endpoint_key_t, std::shared_ptr<boardnet_endpoint>>;
     client_endpoints_t client_endpoints_;
 
-    std::map<service_t, std::map<major_version_t, std::map<boardnet_endpoint*, instance_t>>> service_instances_;
-    std::map<service_t, std::map<boost::asio::ip::address, instance_t>> service_instances_multicast_;
+    // (service, major) -> instance per endpoint
+    std::map<std::pair<service_t, major_version_t>, std::map<boardnet_endpoint*, instance_t>> service_instances_;
+    // (service, sender)
+    std::map<std::pair<service_t, boost::asio::ip::address>, instance_t> service_instances_multicast_;
 
-    std::map<boost::asio::ip::address, std::map<port_t, std::map<bool, std::set<port_t>>>> used_client_ports_;
+    // (remote address, remote port) -> local ports per reliability
+    std::map<std::pair<boost::asio::ip::address, port_t>, std::map<bool, std::set<port_t>>> used_client_ports_;
 
     // Server endpoints for local services
-    using server_endpoints_t = std::map<uint16_t, std::map<bool, std::shared_ptr<boardnet_endpoint>>>;
+    // (local port, reliable)
+    using server_endpoint_key_t = std::pair<uint16_t, bool>;
+    using server_endpoints_t = std::map<server_endpoint_key_t, std::shared_ptr<boardnet_endpoint>>;
     server_endpoints_t server_endpoints_;
 
     // Multicast endpoint info (notifications), one per subscribed major

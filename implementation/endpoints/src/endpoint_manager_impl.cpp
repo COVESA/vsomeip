@@ -78,20 +78,12 @@ void endpoint_manager_impl::finish_stop() {
     {
         std::scoped_lock its_lock{endpoint_mutex_};
 
-        for (const auto& [its_address, ports] : client_endpoints_) {
-            for (const auto& [its_port, protocols] : ports) {
-                for (const auto& [its_protocol, partitions] : protocols) {
-                    for (const auto& [its_partition, its_endpoint] : partitions) {
-                        endpoints.push_back(its_endpoint);
-                    }
-                }
-            }
+        for (const auto& [its_key, its_endpoint] : client_endpoints_) {
+            endpoints.push_back(its_endpoint);
         }
 
-        for (const auto& [its_port, protocols] : server_endpoints_) {
-            for (const auto& [its_protocol, its_endpoint] : protocols) {
-                endpoints.push_back(its_endpoint);
-            }
+        for (const auto& [its_key, its_endpoint] : server_endpoints_) {
+            endpoints.push_back(its_endpoint);
         }
     }
 
@@ -349,7 +341,7 @@ std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::create_server_endpoint
     }
 
     if (its_server_endpoint) {
-        server_endpoints_[_port][_reliable] = its_server_endpoint;
+        server_endpoints_[{_port, _reliable}] = its_server_endpoint;
         if (!router_->is_suspended()) {
             its_server_endpoint->start();
         }
@@ -364,12 +356,8 @@ std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::create_server_endpoint
 std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::find_server_endpoint(uint16_t _port, bool _reliable) const {
     std::shared_ptr<boardnet_endpoint> its_endpoint;
     std::scoped_lock its_lock(endpoint_mutex_);
-    auto found_port = server_endpoints_.find(_port);
-    if (found_port != server_endpoints_.end()) {
-        auto found_endpoint = found_port->second.find(_reliable);
-        if (found_endpoint != found_port->second.end()) {
-            its_endpoint = found_endpoint->second;
-        }
+    if (auto found_endpoint = server_endpoints_.find({_port, _reliable}); found_endpoint != server_endpoints_.end()) {
+        its_endpoint = found_endpoint->second;
     }
     return its_endpoint;
 }
@@ -385,7 +373,7 @@ std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::find_or_create_server_
     if (its_endpoint) {
         std::scoped_lock its_lock(endpoint_mutex_);
         if (!_is_multicast) {
-            service_instances_[_service][_major][its_endpoint.get()] = _instance;
+            service_instances_[{_service, _major}][its_endpoint.get()] = _instance;
         }
     }
     return its_endpoint;
@@ -396,24 +384,16 @@ bool endpoint_manager_impl::remove_server_endpoint(uint16_t _port, bool _reliabl
     std::shared_ptr<boardnet_endpoint> its_endpoint;
     {
         std::scoped_lock its_lock(endpoint_mutex_);
-        auto found_port = server_endpoints_.find(_port);
-        if (found_port != server_endpoints_.end()) {
-            auto found_reliable = found_port->second.find(_reliable);
-            if (found_reliable != found_port->second.end()) {
-                its_endpoint = found_reliable->second;
-            }
+        if (auto found_endpoint = server_endpoints_.find({_port, _reliable}); found_endpoint != server_endpoints_.end()) {
+            its_endpoint = found_endpoint->second;
         }
     }
 
     if (!is_used_endpoint(its_endpoint.get())) {
         std::scoped_lock its_lock(endpoint_mutex_);
-        auto found_port = server_endpoints_.find(_port);
-        if (found_port != server_endpoints_.end()) {
-            if (found_port->second.erase(_reliable)) {
-                if (found_port->second.empty()) {
-                    server_endpoints_.erase(found_port);
-                }
-            }
+        // true if the port has any endpoint, even when none matched _reliable
+        if (server_endpoints_.count({_port, false}) > 0 || server_endpoints_.count({_port, true}) > 0) {
+            server_endpoints_.erase({_port, _reliable});
             return true;
         }
     }
@@ -472,7 +452,7 @@ endpoint_manager_impl::remove_client_endpoint_unlocked(service_t _service, insta
     }
     if (found_si != remote_services_.end()) {
         if (const auto found_reliability = found_si->second.find(_reliable); found_reliability != found_si->second.end()) {
-            service_instances_[_service][_major].erase(found_reliability->second.get());
+            service_instances_[{_service, _major}].erase(found_reliability->second.get());
             its_endpoint = found_reliability->second;
             found_si->second.erase(found_reliability);
             if (found_si->second.empty()) {
@@ -514,30 +494,9 @@ endpoint_manager_impl::remove_client_endpoint_unlocked(service_t _service, insta
                     its_udp_client_endpoint->get_remote_address(its_remote_address);
                 }
             }
-            const auto found_ip = client_endpoints_.find(its_remote_address);
-            if (found_ip != client_endpoints_.end()) {
-                const auto found_port = found_ip->second.find(its_remote_port);
-                if (found_port != found_ip->second.end()) {
-                    auto found_reliable = found_port->second.find(_reliable);
-                    if (found_reliable != found_port->second.end()) {
-                        const auto found_partition = found_reliable->second.find(its_partition);
-                        if (found_partition != found_reliable->second.end()) {
-                            if (found_partition->second == its_endpoint) {
-                                found_reliable->second.erase(its_partition);
-                                // delete if necessary
-                                if (0 == found_reliable->second.size()) {
-                                    found_port->second.erase(_reliable);
-                                    if (0 == found_port->second.size()) {
-                                        found_ip->second.erase(found_port);
-                                        if (0 == found_ip->second.size()) {
-                                            client_endpoints_.erase(found_ip);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            if (const auto found_endpoint = client_endpoints_.find({its_remote_address, its_remote_port, _reliable, its_partition});
+                found_endpoint != client_endpoints_.end() && found_endpoint->second == its_endpoint) {
+                client_endpoints_.erase(found_endpoint);
             }
         }
     }
@@ -570,7 +529,7 @@ void endpoint_manager_impl::find_or_create_multicast_endpoint(service_t _service
     {
         std::scoped_lock its_lock(endpoint_mutex_);
         multicast_info_[{_service, _instance, _major}] = {endpoint_definition::get(_address, _port, false, _service, _instance), _sender};
-        service_instances_multicast_[_service][_sender] = _instance;
+        service_instances_multicast_[{_service, _sender}] = _instance;
     }
     if (auto its_udp_server_endpoint = std::dynamic_pointer_cast<udp_server_endpoint_impl>(its_endpoint)) {
         its_udp_server_endpoint->join(_address.to_string());
@@ -599,17 +558,11 @@ void endpoint_manager_impl::clear_multicast_endpoints(service_t _service, instan
             is_sender_used = is_sender_used || (its_si.service == _service && its_other.sender_ == its_info.sender_);
         }
         if (!is_sender_used) {
-            if (auto found_service = service_instances_multicast_.find(_service); found_service != service_instances_multicast_.end()) {
-                found_service->second.erase(its_info.sender_);
-                if (found_service->second.empty()) {
-                    service_instances_multicast_.erase(found_service);
-                }
-            }
+            service_instances_multicast_.erase({_service, its_info.sender_});
         }
-        if (auto found_port = server_endpoints_.find(its_info.definition_->get_port()); found_port != server_endpoints_.end()) {
-            if (auto found_unreliable = found_port->second.find(false); found_unreliable != found_port->second.end()) {
-                its_endpoint = found_unreliable->second;
-            }
+        if (auto found_endpoint = server_endpoints_.find({its_info.definition_->get_port(), false});
+            found_endpoint != server_endpoints_.end()) {
+            its_endpoint = found_endpoint->second;
         }
     }
     if (!its_endpoint) {
@@ -632,14 +585,9 @@ void endpoint_manager_impl::clear_multicast_endpoints(service_t _service, instan
                         [its_port](const auto& _entry) { return _entry.second.definition_->get_port() == its_port; })) {
             return;
         }
-        if (auto found_port = server_endpoints_.find(its_port); found_port != server_endpoints_.end()) {
-            if (auto found_unreliable = found_port->second.find(false);
-                found_unreliable != found_port->second.end() && found_unreliable->second == its_endpoint) {
-                found_port->second.erase(found_unreliable);
-            }
-            if (found_port->second.empty()) {
-                server_endpoints_.erase(found_port);
-            }
+        if (auto found_endpoint = server_endpoints_.find({its_port, false});
+            found_endpoint != server_endpoints_.end() && found_endpoint->second == its_endpoint) {
+            server_endpoints_.erase(found_endpoint);
         }
     }
     its_endpoint->stop(false);
@@ -667,15 +615,9 @@ void endpoint_manager_impl::print_status() const {
         VSOMEIP_INFO << "status start remote client endpoints:";
         uint32_t num_remote_client_endpoints(0);
         // normal endpoints
-        for (const auto& its_address : its_client_endpoints) {
-            for (const auto& its_port : its_address.second) {
-                for (const auto& its_reliability : its_port.second) {
-                    for (const auto& its_partition : its_reliability.second) {
-                        its_partition.second->print_status();
-                        num_remote_client_endpoints++;
-                    }
-                }
-            }
+        for (const auto& [its_key, its_endpoint] : its_client_endpoints) {
+            its_endpoint->print_status();
+            num_remote_client_endpoints++;
         }
         VSOMEIP_INFO << "status end remote client endpoints: " << num_remote_client_endpoints;
 
@@ -683,11 +625,9 @@ void endpoint_manager_impl::print_status() const {
         uint32_t num_server_endpoints(1);
 
         // server endpoints
-        for (const auto& p : its_server_endpoints) {
-            for (const auto& ru : p.second) {
-                ru.second->print_status();
-                num_server_endpoints++;
-            }
+        for (const auto& [its_key, its_endpoint] : its_server_endpoints) {
+            its_endpoint->print_status();
+            num_server_endpoints++;
         }
         VSOMEIP_INFO << "status end server endpoints:" << num_server_endpoints;
     }
@@ -862,20 +802,16 @@ bool endpoint_manager_impl::create_routing_root(std::shared_ptr<local_server>& _
 
 bool endpoint_manager_impl::is_service_known(service_t _service) const {
     std::scoped_lock its_lock(endpoint_mutex_);
-    if (auto found_service = service_instances_.find(_service); found_service != service_instances_.end()) {
-        return !found_service->second.empty();
-    }
-    return false;
+    const auto its_lowest = service_instances_.lower_bound({_service, 0});
+    return its_lowest != service_instances_.end() && its_lowest->first.first == _service;
 }
 
 instance_t endpoint_manager_impl::find_instance(service_t _service, major_version_t _major, boardnet_endpoint* const _endpoint) const {
     instance_t its_instance = ANY_INSTANCE;
     std::scoped_lock its_lock(endpoint_mutex_);
-    if (auto found_service = service_instances_.find(_service); found_service != service_instances_.end()) {
-        if (auto found_major = found_service->second.find(_major); found_major != found_service->second.end()) {
-            if (auto found_endpoint = found_major->second.find(_endpoint); found_endpoint != found_major->second.end()) {
-                its_instance = found_endpoint->second;
-            }
+    if (auto found_major = service_instances_.find({_service, _major}); found_major != service_instances_.end()) {
+        if (auto found_endpoint = found_major->second.find(_endpoint); found_endpoint != found_major->second.end()) {
+            its_instance = found_endpoint->second;
         }
     }
     return its_instance;
@@ -884,12 +820,9 @@ instance_t endpoint_manager_impl::find_instance(service_t _service, major_versio
 instance_t endpoint_manager_impl::find_instance_multicast(service_t _service, const boost::asio::ip::address& _sender) const {
     instance_t its_instance = ANY_INSTANCE;
     std::scoped_lock its_lock(endpoint_mutex_);
-    auto found_service = service_instances_multicast_.find(_service);
-    if (found_service != service_instances_multicast_.end()) {
-        auto found_sender = found_service->second.find(_sender);
-        if (found_sender != found_service->second.end()) {
-            its_instance = found_sender->second;
-        }
+    if (auto found_instance = service_instances_multicast_.find({_service, _sender});
+        found_instance != service_instances_multicast_.end()) {
+        its_instance = found_instance->second;
     }
     return its_instance;
 }
@@ -897,31 +830,20 @@ instance_t endpoint_manager_impl::find_instance_multicast(service_t _service, co
 bool endpoint_manager_impl::remove_instance(service_t _service, major_version_t _major, boardnet_endpoint* const _endpoint) {
     {
         std::scoped_lock its_lock(endpoint_mutex_);
-        if (auto found_service = service_instances_.find(_service); found_service != service_instances_.end()) {
-            if (auto found_major = found_service->second.find(_major); found_major != found_service->second.end()) {
-                if (found_major->second.erase(_endpoint)) {
-                    if (found_major->second.empty()) {
-                        if (found_service->second.erase(_major)) {
-                            if (found_service->second.empty()) {
-                                service_instances_.erase(found_service);
-                            }
-                        }
-                    }
-                }
-            } else {
-                if (_major == ANY_MAJOR) {
-                    VSOMEIP_ERROR_P << "removing endpoints for ANY_MAJOR for the service: " << hex4(_service);
-                    auto& majors = found_service->second;
-                    for (auto it = majors.begin(); it != majors.end();) {
-                        if (it->second.erase(_endpoint) && it->second.empty()) {
-                            it = majors.erase(it);
-                        } else {
-                            ++it;
-                        }
-                    }
-                    if (majors.empty()) {
-                        service_instances_.erase(found_service);
-                    }
+        if (auto found_major = service_instances_.find({_service, _major}); found_major != service_instances_.end()) {
+            if (found_major->second.erase(_endpoint) && found_major->second.empty()) {
+                service_instances_.erase(found_major);
+            }
+        } else if (_major == ANY_MAJOR) {
+            auto major_it = service_instances_.lower_bound({_service, 0});
+            if (major_it != service_instances_.end() && major_it->first.first == _service) {
+                VSOMEIP_ERROR_P << "removing endpoints for ANY_MAJOR for the service: " << hex4(_service);
+            }
+            while (major_it != service_instances_.end() && major_it->first.first == _service) {
+                if (major_it->second.erase(_endpoint) && major_it->second.empty()) {
+                    major_it = service_instances_.erase(major_it);
+                } else {
+                    ++major_it;
                 }
             }
         }
@@ -1024,12 +946,8 @@ bool endpoint_manager_impl::on_bind_error(std::shared_ptr<boardnet_endpoint> _en
 
 void endpoint_manager_impl::get_used_client_ports(const boost::asio::ip::address& _remote_address, port_t _remote_port,
                                                   std::map<bool, std::set<port_t>>& _used_ports) {
-    auto find_address = used_client_ports_.find(_remote_address);
-    if (find_address != used_client_ports_.end()) {
-        auto find_port = find_address->second.find(_remote_port);
-        if (find_port != find_address->second.end()) {
-            _used_ports = find_port->second;
-        }
+    if (auto found_ports = used_client_ports_.find({_remote_address, _remote_port}); found_ports != used_client_ports_.end()) {
+        _used_ports = found_ports->second;
     }
 }
 
@@ -1037,21 +955,16 @@ void endpoint_manager_impl::request_used_client_port(const boost::asio::ip::addr
                                                      port_t _local_port) {
 
     std::scoped_lock its_lock(endpoint_mutex_);
-    used_client_ports_[_remote_address][_remote_port][_reliable].insert(_local_port);
+    used_client_ports_[{_remote_address, _remote_port}][_reliable].insert(_local_port);
 }
 
 void endpoint_manager_impl::release_used_client_port(const boost::asio::ip::address& _remote_address, port_t _remote_port, bool _reliable,
                                                      port_t _local_port) {
 
     std::scoped_lock its_lock(endpoint_mutex_);
-    auto find_address = used_client_ports_.find(_remote_address);
-    if (find_address != used_client_ports_.end()) {
-        auto find_port = find_address->second.find(_remote_port);
-        if (find_port != find_address->second.end()) {
-            auto find_reliable = find_port->second.find(_reliable);
-            if (find_reliable != find_port->second.end()) {
-                find_reliable->second.erase(_local_port);
-            }
+    if (auto found_ports = used_client_ports_.find({_remote_address, _remote_port}); found_ports != used_client_ports_.end()) {
+        if (auto found_reliable = found_ports->second.find(_reliable); found_reliable != found_ports->second.end()) {
+            found_reliable->second.erase(_local_port);
         }
     }
 }
@@ -1087,24 +1000,19 @@ std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::find_remote_client(ser
         }
     }
     if (its_ep_def) {
-        if (auto found_address = client_endpoints_.find(its_ep_def->get_address()); found_address != client_endpoints_.end()) {
-            if (auto found_port = found_address->second.find(its_ep_def->get_remote_port()); found_port != found_address->second.end()) {
-                if (auto found_reliable2 = found_port->second.find(_reliable); found_reliable2 != found_port->second.end()) {
-                    if (auto found_partition = found_reliable2->second.find(its_partition_id);
-                        found_partition != found_reliable2->second.end()) {
-                        its_endpoint = found_partition->second;
+        if (auto found_endpoint =
+                    client_endpoints_.find({its_ep_def->get_address(), its_ep_def->get_remote_port(), _reliable, its_partition_id});
+            found_endpoint != client_endpoints_.end()) {
+            its_endpoint = found_endpoint->second;
 
-                        // store the endpoint under this service/instance/major id
-                        // as well - needed for later cleanup
-                        remote_services_[{_service, _instance, _major}][_reliable] = its_endpoint;
-                        service_instances_[_service][_major][its_endpoint.get()] = _instance;
+            // store the endpoint under this service/instance/major id
+            // as well - needed for later cleanup
+            remote_services_[{_service, _instance, _major}][_reliable] = its_endpoint;
+            service_instances_[{_service, _major}][its_endpoint.get()] = _instance;
 
-                        // add endpoint to serviceinfo object
-                        if (auto found_service_info_inner = router_->find_service(_service, _instance, _major); found_service_info_inner) {
-                            found_service_info_inner->set_endpoint(its_endpoint, _reliable);
-                        }
-                    }
-                }
+            // add endpoint to serviceinfo object
+            if (auto found_service_info_inner = router_->find_service(_service, _instance, _major); found_service_info_inner) {
+                found_service_info_inner->set_endpoint(its_endpoint, _reliable);
             }
         }
     }
@@ -1148,11 +1056,11 @@ std::shared_ptr<boardnet_endpoint> endpoint_manager_impl::create_remote_client(s
             if (its_endpoint) {
                 request_used_client_port(its_remote_address, its_remote_port, _reliable, its_local_port);
 
-                service_instances_[_service][_major][its_endpoint.get()] = _instance;
+                service_instances_[{_service, _major}][its_endpoint.get()] = _instance;
                 remote_services_[{_service, _instance, _major}][_reliable] = its_endpoint;
 
                 partition_id_t its_partition = configuration_->get_partition_id(_service, _instance);
-                client_endpoints_[its_endpoint_def->get_address()][its_endpoint_def->get_port()][_reliable][its_partition] = its_endpoint;
+                client_endpoints_[{its_endpoint_def->get_address(), its_endpoint_def->get_port(), _reliable, its_partition}] = its_endpoint;
                 // Set the basic route to the service in the service info
                 auto found_service_info = router_->find_service(_service, _instance, _major);
                 if (found_service_info) {
@@ -1201,17 +1109,11 @@ void endpoint_manager_impl::log_client_states() const {
         its_client_endpoints = client_endpoints_;
     }
 
-    for (const auto& its_address : its_client_endpoints) {
-        for (const auto& its_port : its_address.second) {
-            for (const auto& its_reliability : its_port.second) {
-                for (const auto& its_partition : its_reliability.second) {
-                    size_t its_queue_size = its_partition.second->get_queue_size();
-                    if (its_queue_size > VSOMEIP_DEFAULT_QUEUE_WARN_SIZE) {
-                        its_client_queue_sizes.push_back(
-                                std::make_pair(std::make_tuple(its_address.first, its_port.first, its_reliability.first), its_queue_size));
-                    }
-                }
-            }
+    for (const auto& [its_key, its_endpoint] : its_client_endpoints) {
+        const auto& [its_address, its_port, its_reliable, its_partition] = its_key;
+        size_t its_queue_size = its_endpoint->get_queue_size();
+        if (its_queue_size > VSOMEIP_DEFAULT_QUEUE_WARN_SIZE) {
+            its_client_queue_sizes.push_back(std::make_pair(std::make_tuple(its_address, its_port, its_reliable), its_queue_size));
         }
     }
 
@@ -1244,12 +1146,10 @@ void endpoint_manager_impl::log_server_states() const {
         its_server_endpoints = server_endpoints_;
     }
 
-    for (const auto& its_port : its_server_endpoints) {
-        for (const auto& its_reliability : its_port.second) {
-            size_t its_queue_size = its_reliability.second->get_queue_size();
-            if (its_queue_size > VSOMEIP_DEFAULT_QUEUE_WARN_SIZE) {
-                its_client_queue_sizes.push_back(std::make_pair(std::make_pair(its_port.first, its_reliability.first), its_queue_size));
-            }
+    for (const auto& [its_key, its_endpoint] : its_server_endpoints) {
+        size_t its_queue_size = its_endpoint->get_queue_size();
+        if (its_queue_size > VSOMEIP_DEFAULT_QUEUE_WARN_SIZE) {
+            its_client_queue_sizes.push_back(std::make_pair(its_key, its_queue_size));
         }
     }
 
@@ -1278,11 +1178,9 @@ bool endpoint_manager_impl::is_used_endpoint(boardnet_endpoint* const _endpoint)
     {
         std::scoped_lock its_lock(endpoint_mutex_);
         // Do we still use the endpoint to offer a service instance?
-        for (const auto& [service, majors] : service_instances_) {
-            for (auto const& [major, ep] : majors) {
-                if (ep.count(_endpoint) > 0) {
-                    return true;
-                }
+        for (const auto& [its_service_major, its_instances] : service_instances_) {
+            if (its_instances.count(_endpoint) > 0) {
+                return true;
             }
         }
     }
@@ -1454,10 +1352,8 @@ void endpoint_manager_impl::suspend() {
     {
         std::scoped_lock its_lock{endpoint_mutex_};
 
-        for (const auto& [its_port, protocols] : server_endpoints_) {
-            for (const auto& [its_protocol, its_endpoint] : protocols) {
-                weak_endpoints.push_back(its_endpoint);
-            }
+        for (const auto& [its_key, its_endpoint] : server_endpoints_) {
+            weak_endpoints.push_back(its_endpoint);
         }
     }
 
@@ -1469,60 +1365,37 @@ void endpoint_manager_impl::suspend() {
 }
 
 void endpoint_manager_impl::resume() {
-    std::vector<std::tuple<boost::asio::ip::address, uint16_t, bool, partition_id_t>> clients;
-    std::vector<std::tuple<uint16_t, bool>> servers;
+    std::vector<client_endpoint_key_t> clients;
+    std::vector<server_endpoint_key_t> servers;
 
     {
         std::scoped_lock its_lock(endpoint_mutex_);
 
         // restart client endpoints
 
-        for (const auto& [its_address, ports] : client_endpoints_) {
-            for (const auto& [its_port, protocols] : ports) {
-                for (const auto& [its_protocol, partitions] : protocols) {
-                    for (const auto& [its_partition, its_endpoint] : partitions) {
-                        clients.push_back(std::make_tuple(its_address, its_port, its_protocol, its_partition));
-                    }
-                }
-            }
+        for (const auto& [its_key, its_endpoint] : client_endpoints_) {
+            clients.push_back(its_key);
         }
 
         // restart server endpoints
 
-        for (const auto& [its_port, protocols] : server_endpoints_) {
-            for (const auto& [its_protocol, its_endpoint] : protocols) {
-                servers.push_back(std::make_tuple(its_port, its_protocol));
-            }
+        for (const auto& [its_key, its_endpoint] : server_endpoints_) {
+            servers.push_back(its_key);
         }
     }
 
-    for (const auto& [its_address, its_port, its_protocol, its_partition] : clients) {
+    for (const auto& its_key : clients) {
         std::shared_ptr<boardnet_endpoint> its_endpoint;
 
         {
             std::scoped_lock its_lock(endpoint_mutex_);
 
-            const auto& ports = client_endpoints_.find(its_address);
-            if (ports == client_endpoints_.end()) {
+            const auto found_endpoint = client_endpoints_.find(its_key);
+            if (found_endpoint == client_endpoints_.end()) {
                 continue;
             }
 
-            const auto& protocols = ports->second.find(its_port);
-            if (protocols == ports->second.end()) {
-                continue;
-            }
-
-            const auto& partitions = protocols->second.find(its_protocol);
-            if (partitions == protocols->second.end()) {
-                continue;
-            }
-
-            const auto& endpoint = partitions->second.find(its_partition);
-            if (endpoint == partitions->second.end()) {
-                continue;
-            }
-
-            its_endpoint = endpoint->second;
+            its_endpoint = found_endpoint->second;
         }
 
         // From here, there is the risk that this endpoint will be removed from
@@ -1533,23 +1406,18 @@ void endpoint_manager_impl::resume() {
         its_endpoint->restart();
     }
 
-    for (const auto& [its_port, its_protocol] : servers) {
+    for (const auto& its_key : servers) {
         std::shared_ptr<boardnet_endpoint> its_endpoint;
 
         {
             std::scoped_lock its_lock(endpoint_mutex_);
 
-            const auto& ports = server_endpoints_.find(its_port);
-            if (ports == server_endpoints_.end()) {
+            const auto found_endpoint = server_endpoints_.find(its_key);
+            if (found_endpoint == server_endpoints_.end()) {
                 continue;
             }
 
-            const auto& endpoint = ports->second.find(its_protocol);
-            if (endpoint == ports->second.end()) {
-                continue;
-            }
-
-            its_endpoint = endpoint->second;
+            its_endpoint = found_endpoint->second;
         }
 
         // Restart the server and then check that it is
@@ -1562,12 +1430,8 @@ void endpoint_manager_impl::resume() {
         {
             std::scoped_lock its_lock(endpoint_mutex_);
 
-            const auto& ports = server_endpoints_.find(its_port);
-            if (ports != server_endpoints_.end()) {
-                const auto& endpoint = ports->second.find(its_protocol);
-                if (endpoint != ports->second.end()) {
-                    its_check_endpoint = endpoint->second;
-                }
+            if (const auto found_endpoint = server_endpoints_.find(its_key); found_endpoint != server_endpoints_.end()) {
+                its_check_endpoint = found_endpoint->second;
             }
         }
 
