@@ -1346,6 +1346,11 @@ async::hook endpoint_manager_impl::flush_routing_endpoints() {
     return ret;
 }
 
+bool endpoint_manager_impl::is_sd_endpoint(uint16_t _port, bool _reliable) const {
+    return configuration_->is_sd_enabled() && _port == configuration_->get_sd_port()
+            && _reliable == (configuration_->get_sd_protocol() == "tcp");
+}
+
 void endpoint_manager_impl::suspend() {
     std::vector<std::weak_ptr<boardnet_endpoint>> weak_endpoints;
 
@@ -1353,6 +1358,11 @@ void endpoint_manager_impl::suspend() {
         std::scoped_lock its_lock{endpoint_mutex_};
 
         for (const auto& [its_key, its_endpoint] : server_endpoints_) {
+            const auto& [its_port, its_reliable] = its_key;
+            // the SD endpoint is suspended by the service discovery
+            if (is_sd_endpoint(its_port, its_reliable)) {
+                continue;
+            }
             weak_endpoints.push_back(its_endpoint);
         }
     }
@@ -1380,6 +1390,11 @@ void endpoint_manager_impl::resume() {
         // restart server endpoints
 
         for (const auto& [its_key, its_endpoint] : server_endpoints_) {
+            // the SD endpoint is resumed by the service discovery when it is started
+            const auto& [its_port, its_reliable] = its_key;
+            if (is_sd_endpoint(its_port, its_reliable)) {
+                continue;
+            }
             servers.push_back(its_key);
         }
     }

@@ -119,7 +119,9 @@ void service_discovery_impl::init() {
     }
 }
 
-void service_discovery_impl::start() {
+void service_discovery_impl::start(const versioned_services_t& _offers, bool _start_offer_watchdog) {
+    bool restart_endpoint{false};
+
     if (!endpoint_) {
         endpoint_ = host_->create_service_discovery_endpoint(sd_multicast_, port_, reliable_);
 
@@ -127,11 +129,8 @@ void service_discovery_impl::start() {
             VSOMEIP_ERROR << "Couldn't start service discovery";
             return;
         }
-    }
-    {
-        std::scoped_lock its_lock(sessions_received_mutex_);
-        sessions_received_.clear();
-        sessions_received_by_peer_.clear();
+    } else if (is_suspended_) {
+        restart_endpoint = true;
     }
     {
         std::scoped_lock its_lock(serialize_mutex_);
@@ -147,7 +146,6 @@ void service_discovery_impl::start() {
             }
         }
     }
-    is_suspended_ = false;
     if (stop_offer_watchdog_time_ != std::chrono::milliseconds::zero()) {
         std::scoped_lock lock{suspend_stop_offer_mutex_};
         suspend_stop_offer_watchdog_.cancel();
@@ -156,12 +154,37 @@ void service_discovery_impl::start() {
         offers_received_after_last_resume_ = offers_received_.load();
         offer_entries_sent_after_last_resume_ = offer_entries_sent_.load();
         offers_watchdog_.cancel();
+        if (_start_offer_watchdog) {
+            VSOMEIP_INFO_P << "Start_offer_watchdog";
+            offers_watchdog_.expires_after(offers_watchdog_time_);
+            offers_watchdog_.async_wait([this, faulty_value = offers_received_after_last_resume_.load()](
+                                                const boost::system::error_code& error) { check_offer_services(error, faulty_value); });
+        }
     }
 
     // see PRS_SOMEIPSD_00399: initial wait phase before sending any messages
     std::uniform_int_distribution<uint32_t> distribution{configuration_->get_sd_initial_delay_min(),
                                                          configuration_->get_sd_initial_delay_max()};
     std::chrono::milliseconds initial_delay{distribution(random_generator_)};
+
+    // Start processing incoming messages.
+    {
+        std::scoped_lock its_lock(mutex_);
+        sessions_received_.clear();
+        sessions_received_by_peer_.clear();
+        is_suspended_ = false;
+    }
+
+    if (restart_endpoint) {
+        // Resume sd endpoint
+        endpoint_->restart();
+    }
+
+    // collect the offers before the initial wait phase is started, otherwise
+    // they may miss its end and be delayed by one offer debounce time
+    for (const auto& [service, info] : _offers) {
+        offer_service(info);
+    }
 
     start_main_phase_timer();
     {
@@ -173,6 +196,7 @@ void service_discovery_impl::start() {
 }
 
 void service_discovery_impl::suspend() {
+    std::scoped_lock its_lock(mutex_);
     is_suspended_ = true;
     stop_ttl_timer();
     {
@@ -184,6 +208,19 @@ void service_discovery_impl::suspend() {
     stop_main_phase_timer();
     offers_watchdog_.cancel();
     observed_hosts_.clear();
+}
+
+void service_discovery_impl::suspend_endpoint() {
+    if (!endpoint_) {
+        return;
+    }
+
+    // flush SOME/IP-SD ,e.g., make sure all StopOffers/StopSubs were actually sent!
+    if (auto const its_server_endpoint = std::dynamic_pointer_cast<udp_server_endpoint_impl>(endpoint_)) {
+        its_server_endpoint->wait_until_sent();
+    }
+
+    endpoint_->stop(false);
 }
 
 void service_discovery_impl::stop() {
@@ -1014,17 +1051,18 @@ void service_discovery_impl::insert_subscription_ack(const std::shared_ptr<remot
 // Interface boardnet_endpoint_host
 void service_discovery_impl::on_message(const byte_t* _data, length_t _length, const boost::asio::ip::address& _sender,
                                         bool _is_multicast) {
-    std::scoped_lock its_session_lock(sessions_received_mutex_);
+    std::scoped_lock its_lock(mutex_);
     std::scoped_lock its_subscribed_lock(subscribed_mutex_);
+
+    // Ignore all SD messages if we are suspended
+    if (is_suspended_) {
+        return;
+    }
 
     // Print KPI on first message from host.
     if (!observed_hosts_.observe(_sender, _is_multicast)) {
         VSOMEIP_INFO << "KPI NET4 First SD " << (_is_multicast ? "multicast" : "unicast") << " message from " << _sender
                      << ", size=" << _length << ", session=" << hex4(bithelper::read_uint16_be(_data + VSOMEIP_SESSION_POS_MIN));
-    }
-
-    if (is_suspended_) {
-        return;
     }
 
     // ignore all SD messages with source address equal to node's unicast address
@@ -1173,15 +1211,6 @@ void service_discovery_impl::on_message(const byte_t* _data, length_t _length, c
     } else {
         VSOMEIP_ERROR_P << "Deserialization error from message from: " << _sender.to_string();
         return;
-    }
-}
-
-void service_discovery_impl::start_offer_watchdog() {
-    if (offers_watchdog_time_ != std::chrono::milliseconds::zero()) {
-        VSOMEIP_INFO_P << "Start_offer_watchdog";
-        offers_watchdog_.expires_after(offers_watchdog_time_);
-        offers_watchdog_.async_wait([this, faulty_value = offers_received_after_last_resume_.load()](
-                                            const boost::system::error_code& error) { check_offer_services(error, faulty_value); });
     }
 }
 

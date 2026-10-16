@@ -26,9 +26,14 @@ public:
     virtual ~service_discovery() { }
 
     virtual void init() = 0;
-    virtual void start() = 0;
+    /// Starts (or resumes) the service discovery. The given offers are collected before the
+    /// initial wait phase is started, so that they are sent as soon as it ends.
+    virtual void start(const versioned_services_t& _offers, bool _start_offer_watchdog) = 0;
     virtual void stop() = 0;
     virtual void suspend() = 0;
+    /// Flushes pending SD messages (e.g. StopOffers) and stops the SD endpoint.
+    /// It is restarted on the next start().
+    virtual void suspend_endpoint() = 0;
 
     virtual void request_service(service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor, ttl_t _ttl) = 0;
     virtual void release_service(service_t _service, instance_t _instance, major_version_t _major) = 0;
@@ -49,8 +54,6 @@ public:
 
     virtual void sent_messages(const byte_t* _data, length_t _size,
                                const boost::asio::ip::address& _remote_address = boost::asio::ip::address()) = 0;
-
-    virtual void start_offer_watchdog() = 0;
 
     virtual void on_endpoint_connected(service_t _service, instance_t _instance, major_version_t _major,
                                        const std::shared_ptr<boardnet_endpoint>& _endpoint) = 0;

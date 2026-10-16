@@ -63,9 +63,10 @@ public:
     virtual ~service_discovery_impl();
 
     void init();
-    void start();
+    void start(const versioned_services_t& _offers, bool _start_offer_watchdog);
     void stop();
     void suspend();
+    void suspend_endpoint();
 
     void request_service(service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor, ttl_t _ttl);
     void release_service(service_t _service, instance_t _instance, major_version_t _major);
@@ -83,8 +84,6 @@ public:
     void on_message(const byte_t* _data, length_t _length, const boost::asio::ip::address& _sender, bool _is_multicast);
 
     void sent_messages(const byte_t* _data, length_t _size, const boost::asio::ip::address& _remote_address = boost::asio::ip::address());
-
-    void start_offer_watchdog();
 
     void on_endpoint_connected(service_t _service, instance_t _instance, major_version_t _major,
                                const std::shared_ptr<boardnet_endpoint>& _endpoint);
@@ -323,7 +322,6 @@ private:
     std::map<boost::asio::ip::address, std::pair<session_t, bool>> sessions_sent_;
     std::map<boost::asio::ip::address, std::tuple<session_t, session_t, bool, bool>> sessions_received_;
     std::map<std::pair<boost::asio::ip::address, bool>, session_t> sessions_received_by_peer_;
-    std::mutex sessions_received_mutex_;
 
     // TTL handling for services offered by other hosts
     std::mutex ttl_timer_mutex_;
@@ -431,6 +429,8 @@ private:
 
     // Tracks from which network hosts we have received messages.
     observer observed_hosts_;
+
+    std::mutex mutex_;
 };
 
 } // namespace sd

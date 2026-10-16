@@ -2817,15 +2817,10 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
                 unset_all_eventpayloads(service, instance, major);
             }
 
-            // flush SOME/IP-SD
-            // e.g., make sure all of those StopOffers/StopSubs were actually sent!
-            if (auto const endpoint = sd_info_ ? sd_info_->get_endpoint(false) : nullptr) {
-                if (auto const server_endpoint = std::dynamic_pointer_cast<udp_server_endpoint_impl>(endpoint)) {
-                    server_endpoint->wait_until_sent();
-                }
-            }
+            // flush and stop the SD endpoint
+            discovery_->suspend_endpoint();
 
-            // stop all server endpoints
+            // stop all (other) server endpoints
             ep_mgr_impl_->suspend();
 
             if (routing_state_handler_) {
@@ -2850,9 +2845,12 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             // resume all endpoints
             ep_mgr_impl_->resume();
 
+            // Avoid multiple services container copies.
+            auto its_offered_services = get_offered_services();
+
             // Reset relevant in service info
             VSOMEIP_INFO_P << "Reset service info.";
-            for (const auto& [service_instance, info] : get_offered_services()) {
+            for (const auto& [service_instance, info] : its_offered_services) {
                 info->set_ttl(DEFAULT_TTL);
                 info->set_is_in_mainphase(false);
             }
@@ -2860,22 +2858,14 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             // Switch SD back to normal operation
             VSOMEIP_INFO_P << "Go to normal operation.";
 
-            // start processing of SD messages (incoming remote offers should lead to new subscribe
-            // messages)
-            VSOMEIP_INFO_P << "Start service discovery.";
-            discovery_->start();
-
             // if there are any offered services, start offers watchdog
             // TODO: this is awkward as hell - why are we passing services without endpoints to `discovery_`?
             bool trigger_offer_watchdog = false;
-            for (const auto& [service_instance, info] : get_offered_services()) {
+            for (const auto& [service_instance, info] : its_offered_services) {
                 if (info->get_endpoint(true) != nullptr || info->get_endpoint(false) != nullptr) {
                     trigger_offer_watchdog = true;
                     break;
                 }
-            }
-            if (trigger_offer_watchdog) {
-                discovery_->start_offer_watchdog();
             }
 
             for (const auto& [expiry, entry] : last_stop_offer_) {
@@ -2889,11 +2879,11 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             stop_offer_graceful_timer_.async_wait(
                     std::bind(&routing_manager_impl::stop_offer_graceful_timeout, shared_from_this(), std::placeholders::_1));
 
-            // Trigger initial offer phase for relevant services
-            VSOMEIP_INFO_P << "Offer services.";
-            for (const auto& [service_instance, info] : get_offered_services()) {
-                discovery_->offer_service(info);
-            }
+            // messages) and trigger the initial offer phase for the offered services; the offers
+            // are handed over to SD atomically so that they are collected for the first iteration
+            // of the repetition phase.
+            VSOMEIP_INFO_P << "Start service discovery and offer services.";
+            discovery_->start(its_offered_services, trigger_offer_watchdog);
 
             init_pending_services();
 
@@ -2989,7 +2979,7 @@ void routing_manager_impl::start_ip_routing() {
 
     if (discovery_) {
         if (!is_suspended()) {
-            discovery_->start();
+            discovery_->start({}, false);
         }
     } else {
         init_routing_info();

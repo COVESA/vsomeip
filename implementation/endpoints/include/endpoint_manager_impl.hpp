@@ -175,6 +175,7 @@ private:
                            const std::shared_ptr<routing_host>& _host, const std::string& _env);
 
     bool is_used_endpoint(boardnet_endpoint* const _endpoint) const;
+    bool is_sd_endpoint(uint16_t _port, bool _reliable) const;
 
     /// @return true if _ep was installed as the live routing endpoint for _client, false if it was
     /// only queued as pending because an existing endpoint for _client is still being cleaned up.
