@@ -75,9 +75,10 @@ service_discovery_impl::service_discovery_impl(service_discovery_host* _host, co
     offer_debounce_timer_(io_), find_initial_debounce_time_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_TIME),
     remaining_find_initial_debounce_reps_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_REPS),
     find_debounce_time_(VSOMEIP_SD_DEFAULT_FIND_DEBOUNCE_TIME), find_debounce_timer_(io_), main_phase_timer_(io_), is_suspended_(false),
-    suspend_stop_offer_watchdog_{io_}, stop_offer_watchdog_time_{VSOMEIP_SD_STOP_OFFER_WATCHDOG_TIME}, offers_watchdog_{io_},
-    offers_watchdog_time_{VSOMEIP_SD_OFFERS_WATCHDOG_TIME}, offers_received_after_last_resume_{0}, offers_received_{0},
-    offer_entries_sent_{0}, offer_entries_sent_after_last_resume_{0}, last_multicast_processed_{std::chrono::steady_clock::now()} {
+    sd_generation_(0), suspend_stop_offer_watchdog_{io_}, stop_offer_watchdog_time_{VSOMEIP_SD_STOP_OFFER_WATCHDOG_TIME},
+    offers_watchdog_{io_}, offers_watchdog_time_{VSOMEIP_SD_OFFERS_WATCHDOG_TIME}, offers_received_after_last_resume_{0},
+    offers_received_{0}, offer_entries_sent_{0}, offer_entries_sent_after_last_resume_{0},
+    last_multicast_processed_{std::chrono::steady_clock::now()} {
 
     next_subscription_expiration_ = std::chrono::steady_clock::now() + std::chrono::hours(24);
 }
@@ -163,14 +164,21 @@ void service_discovery_impl::start() {
     std::chrono::milliseconds initial_delay{distribution(random_generator_)};
 
     start_main_phase_timer();
-    start_offer_debounce_timer(initial_delay);
-    start_find_debounce_timer(initial_delay);
+    {
+        std::scoped_lock its_lock{debounce_timer_mutex_};
+        start_offer_debounce_timer(initial_delay, sd_generation_, its_lock);
+        start_find_debounce_timer(initial_delay, sd_generation_, its_lock);
+    }
     start_ttl_timer();
 }
 
 void service_discovery_impl::suspend() {
     is_suspended_ = true;
     stop_ttl_timer();
+    {
+        std::scoped_lock its_lock{debounce_timer_mutex_};
+        ++sd_generation_;
+    }
     stop_find_debounce_timer();
     stop_offer_debounce_timer();
     stop_main_phase_timer();
@@ -2471,14 +2479,15 @@ void service_discovery_impl::offer_service(const std::shared_ptr<serviceinfo>& _
     collected_offers_.emplace(versioned_service_instance_t{service, instance, major_version}, _info);
 }
 
-void service_discovery_impl::start_find_debounce_timer(std::chrono::milliseconds _duration) {
-    std::scoped_lock its_lock{offer_debounce_timer_mutex_};
+void service_discovery_impl::start_find_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
+                                                       [[maybe_unused]] std::scoped_lock<std::mutex> const& _debounce_timer_lock) {
     find_debounce_timer_.expires_after(_duration);
-    find_debounce_timer_.async_wait(std::bind(&service_discovery_impl::on_find_debounce_timer_expired, this, std::placeholders::_1));
+    find_debounce_timer_.async_wait(
+            std::bind(&service_discovery_impl::on_find_debounce_timer_expired, this, std::placeholders::_1, _generation));
 }
 
 void service_discovery_impl::stop_find_debounce_timer() {
-    std::scoped_lock its_lock{offer_debounce_timer_mutex_};
+    std::scoped_lock its_lock{debounce_timer_mutex_};
     try {
         find_debounce_timer_.cancel();
     } catch (boost::system::system_error&) {
@@ -2487,13 +2496,18 @@ void service_discovery_impl::stop_find_debounce_timer() {
 }
 
 // initial delay
-void service_discovery_impl::on_find_debounce_timer_expired(const boost::system::error_code& _error) {
+void service_discovery_impl::on_find_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation) {
     if (_error) { // timer was canceled
         return;
     }
 
+    std::scoped_lock its_debounce_timer_lock{debounce_timer_mutex_};
+    if (_generation != sd_generation_) {
+        VSOMEIP_INFO_P << "Timer was started before suspend and is now stopped";
+        return;
+    }
+
     std::chrono::milliseconds duration = [this]() {
-        std::scoped_lock its_lock{offer_debounce_timer_mutex_};
         if (remaining_find_initial_debounce_reps_ > 0) {
             --remaining_find_initial_debounce_reps_;
             return find_initial_debounce_time_;
@@ -2516,7 +2530,7 @@ void service_discovery_impl::on_find_debounce_timer_expired(const boost::system:
 
     if (repetition_phase_finds.empty()) {
         // TODO: we should *definitely* start this timer on demand instead of looping it constantly!
-        start_find_debounce_timer(duration);
+        start_find_debounce_timer(duration, _generation, its_debounce_timer_lock);
         return;
     }
 
@@ -2540,17 +2554,18 @@ void service_discovery_impl::on_find_debounce_timer_expired(const boost::system:
     its_timer->expires_after(its_delay);
     its_timer->async_wait(std::bind(&service_discovery_impl::on_find_repetition_phase_timer_expired, this, std::placeholders::_1, its_timer,
                                     its_repetitions, its_delay.count()));
-    start_find_debounce_timer(duration);
+    start_find_debounce_timer(duration, _generation, its_debounce_timer_lock);
 }
 
-void service_discovery_impl::start_offer_debounce_timer(std::chrono::milliseconds _duration) {
-    std::scoped_lock its_lock{offer_debounce_timer_mutex_};
+void service_discovery_impl::start_offer_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
+                                                        [[maybe_unused]] std::scoped_lock<std::mutex> const& _debounce_timer_lock) {
     offer_debounce_timer_.expires_after(_duration);
-    offer_debounce_timer_.async_wait(std::bind(&service_discovery_impl::on_offer_debounce_timer_expired, this, std::placeholders::_1));
+    offer_debounce_timer_.async_wait(
+            std::bind(&service_discovery_impl::on_offer_debounce_timer_expired, this, std::placeholders::_1, _generation));
 }
 
 void service_discovery_impl::stop_offer_debounce_timer() {
-    std::scoped_lock its_lock{offer_debounce_timer_mutex_};
+    std::scoped_lock its_lock{debounce_timer_mutex_};
     try {
         offer_debounce_timer_.cancel();
     } catch (boost::system::system_error&) {
@@ -2558,8 +2573,15 @@ void service_discovery_impl::stop_offer_debounce_timer() {
     }
 }
 
-void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system::error_code& _error) {
+void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation) {
     if (_error) { // timer was canceled
+        return;
+    }
+
+    std::scoped_lock its_lock(collected_offers_mutex_, repetition_phase_timers_mutex_);
+    std::scoped_lock its_debounce_timer_lock{debounce_timer_mutex_};
+    if (_generation != sd_generation_) {
+        VSOMEIP_INFO_P << "Timer was started before suspend and is now stopped";
         return;
     }
 
@@ -2567,7 +2589,6 @@ void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system
     versioned_services_t repetition_phase_offers;
     bool new_offers(false);
     {
-        std::scoped_lock its_lock(collected_offers_mutex_);
         if (collected_offers_.size()) {
             repetition_phase_offers = collected_offers_;
             collected_offers_.clear();
@@ -2577,7 +2598,7 @@ void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system
 
     if (!new_offers) {
         // TODO: we should *definitely* start this timer on demand instead of looping it constantly!
-        start_offer_debounce_timer(offer_debounce_time_);
+        start_offer_debounce_timer(offer_debounce_time_, _generation, its_debounce_timer_lock);
         return;
     }
 
@@ -2606,15 +2627,12 @@ void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system
 
     auto its_timer = std::make_shared<boost::asio::steady_timer>(io_);
 
-    {
-        std::scoped_lock its_lock(repetition_phase_timers_mutex_);
-        repetition_phase_timers_[its_timer] = repetition_phase_offers;
-    }
+    repetition_phase_timers_[its_timer] = repetition_phase_offers;
 
     its_timer->expires_after(its_delay);
     its_timer->async_wait(std::bind(&service_discovery_impl::on_repetition_phase_timer_expired, this, std::placeholders::_1, its_timer,
                                     its_repetitions, its_delay.count()));
-    start_offer_debounce_timer(offer_debounce_time_);
+    start_offer_debounce_timer(offer_debounce_time_, _generation, its_debounce_timer_lock);
 }
 
 void service_discovery_impl::on_repetition_phase_timer_expired(const boost::system::error_code& _error,

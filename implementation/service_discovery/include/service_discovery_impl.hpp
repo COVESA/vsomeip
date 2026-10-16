@@ -191,13 +191,15 @@ private:
 
     void update_request(service_t _service, instance_t _instance, major_version_t _major);
 
-    void start_offer_debounce_timer(std::chrono::milliseconds _duration);
+    void start_offer_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
+                                    std::scoped_lock<std::mutex> const& _debounce_timer_lock);
     void stop_offer_debounce_timer();
-    void on_offer_debounce_timer_expired(const boost::system::error_code& _error);
+    void on_offer_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation);
 
-    void start_find_debounce_timer(std::chrono::milliseconds _duration);
+    void start_find_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
+                                   std::scoped_lock<std::mutex> const& _debounce_timer_lock);
     void stop_find_debounce_timer();
-    void on_find_debounce_timer_expired(const boost::system::error_code& _error);
+    void on_find_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation);
 
     void on_repetition_phase_timer_expired(const boost::system::error_code& _error,
                                            const std::shared_ptr<boost::asio::steady_timer>& _timer, uint8_t _repetition,
@@ -334,13 +336,16 @@ private:
     std::unique_ptr<abstract_timer> subscription_expiration_timer_;
     std::chrono::steady_clock::time_point next_subscription_expiration_;
 
+    // Mutex for both find and offer debounce timers. Also protects sd_generation_
+    // sd_generation_ is only checked by the debounce timers.
+    std::mutex debounce_timer_mutex_;
+
     // RNG + SD parameters
     std::mt19937 random_generator_; // used for initial wait phase (see PRS_SOMEIPSD_00399)
     std::chrono::milliseconds offer_debounce_time_;
     std::chrono::milliseconds repetitions_base_delay_;
     uint8_t repetitions_max_;
     std::chrono::milliseconds cyclic_offer_delay_;
-    std::mutex offer_debounce_timer_mutex_;
     boost::asio::steady_timer offer_debounce_timer_;
     // this map is used to collect offers while for offer debouncing
     std::mutex collected_offers_mutex_;
@@ -366,6 +371,8 @@ private:
     boost::asio::steady_timer main_phase_timer_;
 
     std::atomic<bool> is_suspended_;
+    // Guarded by debounce_timer_mutex_.
+    uint32_t sd_generation_;
 
     std::string sd_multicast_;
 

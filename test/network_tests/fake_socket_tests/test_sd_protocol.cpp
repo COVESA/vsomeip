@@ -22,7 +22,11 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
+#include <optional>
+#include <thread>
 
 namespace vsomeip_v3::testing {
 
@@ -1479,5 +1483,218 @@ TEST_F(duplicate_remote_subscribe, duplicate_entry_does_not_suppress_the_acknowl
     // ... and the merged duplicate must not produce a second one for the repeated field.
     EXPECT_FALSE(initial_notifications_.wait_for_count(pending_field_.event_id_, 2, common::scaled_timeout(std::chrono::milliseconds(500))))
             << "the merged duplicate re-sent the initial event, seen: " << initial_notifications_.to_string();
+}
+
+// Tests for a suspend that lands while service_discovery_impl::on_offer_debounce_timer_expired() runs. It used
+// to cause two issues:
+// - When the handler sent the first offer of a service: it took the service out of collected_offers_ before
+//   inserting it in repetition_phase_timers_, with the operations NOT being covered by the same lock,
+//   (the remove from the collected_offers_ was covered by a mutex, which was then unlocked, and a different
+//   mutex was locked when inserting the offer in the repetition_phase_timers_) at the same time that stop_offer_service
+//   was looking to remove the service from either of the maps.
+//   In the gap between the locks, the offer was not found in either map, only in the function local variable.
+//   This resulted in an offer, that should have been removed, to be inserted in the repetition phase after the stop offer.
+// - On any run of the handler the suspend cancel() cannot stop a handler that is already running or queued,
+//   and the handler re-arms the timer, so the debounce loop kept running while suspended.
+//
+// Both tests suspend while the first offer of a service is held, as that is a point where the handler is known
+// to be running.
+//
+// To hit that window deterministically, the router's IO thread is held while inside the send: the someip_gate
+// sd_predicate on the router's SD send pipe runs synchronously on the sending thread, i.e. inside
+// service_discovery_impl::send(), and blocks there (first_offer_hold) for a fixed time. The test thread issues
+// the stop while the handler is held.
+//
+// What the test must avoid while the hold is active:
+// - The predicate runs with socket_manager's global mutex and the gate's and data pipe's mutexes held. Every
+//   harness call taking them blocks until the hold ends: set_udp_data_pipe(), the gate's block()/block_at()/
+//   wait_for_blocked(), starting or stopping apps, binding, connecting, closing or destroying a fake socket, and
+//   every UDP send of every ECU. Such a call between wait_held() and the stop delays the stop, possibly past the
+//   end of the hold. Hence a single ECU, no consumers, and nothing but the stop after wait_held().
+// - The hold's duration is a guess: the test cannot observe the stop reaching stop_offer_service(). A stop
+//   reaching it after the hold ended runs after the handler, and the test passes without having exercised the
+//   race. It never fails because of it.
+
+/// Holds the router's IO thread at the first offer of the armed service, for a fixed time (see above).
+struct first_offer_hold {
+    explicit first_offer_hold(std::chrono::milliseconds _duration) : duration_(_duration) { }
+
+    void arm(vsomeip::service_t _service) {
+        std::scoped_lock lock(mtx_);
+        armed_ = _service;
+    }
+
+    /// Called by the sd_predicate, i.e. on the router's IO thread inside service_discovery_impl::send().
+    void on_offer(vsomeip::service_t _service, vsomeip::ttl_t _ttl) {
+        std::unique_lock lock(mtx_);
+        if (!armed_ || *armed_ != _service || _ttl == 0) {
+            return;
+        }
+        armed_.reset();
+        held_ = true;
+        cv_.notify_all();
+        // Ends by itself: the stop issued meanwhile blocks the test thread until the hold ends.
+        (void)cv_.wait_for(lock, duration_, [this] { return released_; });
+    }
+
+    [[nodiscard]] bool wait_held(std::chrono::milliseconds _timeout) {
+        std::unique_lock lock(mtx_);
+        return cv_.wait_for(lock, _timeout, [this] { return held_; });
+    }
+
+    /// Ends the hold early. One-shot: once released, nothing is held any more.
+    void release() {
+        std::scoped_lock lock(mtx_);
+        released_ = true;
+        cv_.notify_all();
+    }
+
+private:
+    std::chrono::milliseconds const duration_;
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::optional<vsomeip::service_t> armed_;
+    bool held_{false};
+    bool released_{false};
+};
+
+struct test_stop_during_first_offer : public base_fake_socket_fixture {
+    /// An OfferService entry sent by the router's SD; ttl_ == 0 is a StopOffer.
+    struct sent_offer {
+        vsomeip::service_t service_{};
+        vsomeip::ttl_t ttl_{};
+        std::chrono::steady_clock::time_point time_{};
+
+        // A hidden friend: attribute_recorder::to_string() finds it through the argument's class.
+        friend std::ostream& operator<<(std::ostream& _out, sent_offer const& _offer) {
+            return _out << "{" << std::hex << _offer.service_ << std::dec << " ttl=" << _offer.ttl_ << "}";
+        }
+    };
+
+    // A leaked repetition timer ticks ~200/600/1400ms after the first offer. The resume follows that offer by
+    // little more than the suspend, so these ticks fall inside the resume's initial wait.
+    static constexpr std::chrono::milliseconds initial_delay_{1500};
+    static constexpr uint32_t repetition_base_delay_{200};
+
+    interface iface_{0x3350};
+    interface other_iface_{0x3351};
+
+    ecu_config ecu_cfg_{boardnet::ecu_one_config};
+    ecu_setup ecu_{"ecu_one", ecu_cfg_.add_interface({iface_}, 30510).add_interface({other_iface_}, 30510), *socket_manager_};
+    app* router_{nullptr};
+
+    std::shared_ptr<someip_gate> sd_send_gate_ = someip_gate::create("sd_send_gate");
+    std::shared_ptr<attribute_recorder<sent_offer>> sent_offers_ = std::make_shared<attribute_recorder<sent_offer>>();
+    // Held long enough for the stop to reach stop_offer_service() (see above).
+    std::shared_ptr<first_offer_hold> hold_ = std::make_shared<first_offer_hold>(common::scaled_timeout(std::chrono::milliseconds(200)));
+
+    void start_ecu() {
+        ecu_.config().with_initial_delay(static_cast<uint32_t>(initial_delay_.count()), static_cast<uint32_t>(initial_delay_.count()));
+        ecu_.config().service_discovery_.repetitions_base_delay_ = repetition_base_delay_;
+        ecu_.prepare();
+
+        // Every SD message the router sends passes the predicate, on the router's IO thread.
+        ASSERT_TRUE(set_udp_data_pipe({ecu_.sd_endpoint(), router_one_name_}, udp_party::any(), sd_send_gate_->get_data_pipe()));
+        sd_send_gate_->block_at(someip_gate::sd_predicate{[sent_offers = sent_offers_, hold = hold_](auto const& _message) {
+            auto const its_now = std::chrono::steady_clock::now();
+            for (auto const& its_entry : _message->get_entries()) {
+                if (its_entry->get_type() == sd::entry_type_e::OFFER_SERVICE) {
+                    sent_offers->record({its_entry->get_service(), its_entry->get_ttl(), its_now});
+                }
+            }
+            // Recorded first, so the held message's offers are visible while it is held.
+            for (auto const& its_entry : _message->get_entries()) {
+                if (its_entry->get_type() == sd::entry_type_e::OFFER_SERVICE) {
+                    hold->on_offer(its_entry->get_service(), its_entry->get_ttl());
+                }
+            }
+            // Only observes, never blocks the gate.
+            return false;
+        }});
+
+        ecu_.start_apps();
+        router_ = ecu_.router_;
+        ASSERT_TRUE(router_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    }
+
+    // Runs _stop on the test thread while the first offer of iface_ is held. _stop returns once the hold ended by
+    // itself and the stop went through.
+    void stop_during_first_offer(std::function<void()> const& _stop) {
+        ASSERT_TRUE(hold_->wait_held(common::scaled_timeout(initial_delay_ + std::chrono::seconds(3))))
+                << "the first offer of iface_ was never sent, sent: " << *sent_offers_;
+        _stop();
+    }
+
+    // Time of the first offer (TTL > 0) of _service sent at or after _since, if sent within _timeout.
+    std::optional<std::chrono::steady_clock::time_point>
+    wait_for_offer(vsomeip::service_t _service, std::chrono::steady_clock::time_point _since, std::chrono::milliseconds _timeout) {
+        std::optional<std::chrono::steady_clock::time_point> its_time;
+        (void)sent_offers_->wait_for(
+                [&](auto const& _offers) {
+                    for (auto const& its_offer : _offers) {
+                        if (its_offer.service_ == _service && its_offer.ttl_ > 0 && its_offer.time_ >= _since) {
+                            its_time = its_offer.time_;
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                _timeout);
+        return its_time;
+    }
+
+    void TearDown() override {
+        // A failed assertion can leave a hold to come, which would stall the teardown for its duration.
+        hold_->release();
+        base_fake_socket_fixture::TearDown();
+    }
+};
+
+// A suspend called during the first offer of a service in the middle of the offer debounce timer
+// would leave the offer in the repetition phase, being offered after the resume without respecting the initial wait phase.
+// Check that when the router resumes, the offer is only sent after the initial wait phase,
+// and thus not because the offer is in repetition phase.
+TEST_F(test_stop_during_first_offer, suspend_during_the_first_offer_leaves_no_offer_in_repetition_phase) {
+    start_ecu();
+
+    hold_->arm(iface_.instance_.service_);
+    router_->offer(iface_);
+    stop_during_first_offer([this] { router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED); });
+
+    auto const its_resumed_at = std::chrono::steady_clock::now();
+    router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+
+    auto const its_offered_at =
+            wait_for_offer(iface_.instance_.service_, its_resumed_at, common::scaled_timeout(initial_delay_ + std::chrono::seconds(3)));
+    ASSERT_TRUE(its_offered_at) << "iface_ was never offered after the resume, sent: " << *sent_offers_;
+    EXPECT_GE(*its_offered_at - its_resumed_at, initial_delay_)
+            << "iface_ was offered " << std::chrono::duration_cast<std::chrono::milliseconds>(*its_offered_at - its_resumed_at).count()
+            << "ms after the resume, sent: " << *sent_offers_;
+}
+
+// Check that the offer debounce timer is not running while suspended by offering a service when suspended.
+// Previously, an offer was sent before the initial wait phase was over, since the timer would be running when suspended.
+// Currently, the new offer should only be sent after the initial wait phase is over.
+TEST_F(test_stop_during_first_offer, offer_made_during_a_suspend_waits_the_initial_wait_after_resume) {
+    start_ecu();
+
+    hold_->arm(iface_.instance_.service_);
+    router_->offer(iface_);
+    stop_during_first_offer([this] { router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED); });
+
+    router_->offer(other_iface_);
+    // A loop still running would move other_iface_ into a repetition timer within one debounce tick (20ms).
+    std::this_thread::sleep_for(common::scaled_timeout(std::chrono::milliseconds(100)));
+
+    auto const its_resumed_at = std::chrono::steady_clock::now();
+    router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+
+    auto const its_offered_at = wait_for_offer(other_iface_.instance_.service_, its_resumed_at,
+                                               common::scaled_timeout(initial_delay_ + std::chrono::seconds(3)));
+    ASSERT_TRUE(its_offered_at) << "other_iface_ was never offered after the resume, sent: " << *sent_offers_;
+    EXPECT_GE(*its_offered_at - its_resumed_at, initial_delay_)
+            << "other_iface_ was offered "
+            << std::chrono::duration_cast<std::chrono::milliseconds>(*its_offered_at - its_resumed_at).count()
+            << "ms after the resume, sent: " << *sent_offers_;
 }
 }
