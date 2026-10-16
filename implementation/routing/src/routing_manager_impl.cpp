@@ -396,35 +396,25 @@ void routing_manager_impl::release_service(client_t _client, versioned_service_i
         // per-major FindService state can be released precisely for what this client gives up,
         // without touching another client's request for a different major of the same service.
         // (atm. no client is allowed to request multiple majors)
-        if (auto found_service = requested_services_.find(_service.service); found_service != requested_services_.end()) {
-            if (auto found_instance = found_service->second.find(_service.instance); found_instance != found_service->second.end()) {
-                if (auto found_major = found_instance->second.find(_service.major); found_major != found_instance->second.end()) {
-                    for (auto minor_it = found_major->second.begin(); minor_it != found_major->second.end(); ++minor_it) {
-                        if (minor_it->second.erase(_client) == 0) {
-                            continue;
+        if (auto found_major = requested_services_.find(_service); found_major != requested_services_.end()) {
+            for (auto minor_it = found_major->second.begin(); minor_it != found_major->second.end(); ++minor_it) {
+                if (minor_it->second.erase(_client) == 0) {
+                    continue;
+                }
+                found = true;
+                if (minor_it->second.empty()) {
+                    minor_it = found_major->second.erase(minor_it);
+                    if (found_major->second.empty()) {
+                        // The service request itself is independent of the availability of the service,
+                        // but subscriptions are dealt with below, as those can only be given for a currently
+                        // available service
+                        if (discovery_) {
+                            discovery_->release_service(_service.service, _service.instance, _service.major);
                         }
-                        found = true;
-                        if (minor_it->second.empty()) {
-                            minor_it = found_major->second.erase(minor_it);
-                            if (found_major->second.empty()) {
-                                // The service request itself is independent of the availability of the service,
-                                // but subscriptions are dealt with below, as those can only be given for a currently
-                                // available service
-                                if (discovery_) {
-                                    discovery_->release_service(_service.service, _service.instance, _service.major);
-                                }
-                                found_instance->second.erase(found_major);
-                            }
-                        }
-                        break;
+                        requested_services_.erase(found_major);
                     }
                 }
-                if (found && found_instance->second.empty()) {
-                    found_service->second.erase(found_instance);
-                    if (found_service->second.empty()) {
-                        requested_services_.erase(found_service);
-                    }
-                }
+                break;
             }
         }
     }
@@ -1566,17 +1556,14 @@ std::shared_ptr<boardnet_endpoint> routing_manager_impl::create_service_discover
 
 versioned_services_t routing_manager_impl::get_offered_services() const {
     versioned_services_t its_services;
-    for (const auto& [service, instances] : get_services()) {
-        for (const auto& [instance, versions] : instances) {
-            for (auto const& [version, info] : versions) {
-                if (info) {
-                    if (info->is_local()) {
-                        its_services[service][instance][version] = info;
-                    }
-                } else {
-                    VSOMEIP_ERROR_P << "Found instance with NULL ServiceInfo [" << hex4(service) << ":" << hex4(instance) << "]";
-                }
+    for (const auto& [service_instance, info] : get_services()) {
+        if (info) {
+            if (info->is_local()) {
+                its_services[service_instance] = info;
             }
+        } else {
+            VSOMEIP_ERROR_P << "Found instance with NULL ServiceInfo [" << hex4(service_instance.service) << ":"
+                            << hex4(service_instance.instance) << "]";
         }
     }
     return its_services;
@@ -1591,14 +1578,10 @@ std::shared_ptr<serviceinfo> routing_manager_impl::get_offered_service(service_t
 std::vector<std::shared_ptr<serviceinfo>> routing_manager_impl::get_offered_service_instances(service_t _service) const {
     std::vector<std::shared_ptr<serviceinfo>> instances;
     auto its_services(get_services());
-    const auto found_service = its_services.find(_service);
-    if (found_service != its_services.end()) {
-        for (const auto& [instance, majors] : found_service->second) {
-            for (auto const& [major, info] : majors) {
-                if (info->is_local()) {
-                    instances.push_back(info);
-                }
-            }
+    for (auto service_it = its_services.lower_bound({_service, 0, 0});
+         service_it != its_services.end() && service_it->first.service == _service; ++service_it) {
+        if (service_it->second->is_local()) {
+            instances.push_back(service_it->second);
         }
     }
     return instances;
@@ -1958,22 +1941,17 @@ bool routing_manager_impl::update_routing_info(std::chrono::milliseconds _elapse
 
         {
             std::scoped_lock its_remote_lock{services_remote_mutex_};
-            for (const auto& [service, instances] : services_remote_) {
-                for (const auto& [instance, majors] : instances) {
-                    for (const auto& [major, info] : majors) {
-                        ttl_t its_ttl = info->get_ttl();
-                        if (its_ttl < DEFAULT_TTL) { // do not touch "forever"
-                            std::chrono::milliseconds precise_ttl = info->get_precise_ttl();
-                            if (precise_ttl.count() < _elapsed.count() || precise_ttl.count() == 0) {
-                                info->set_ttl(0);
-                                // The endpoints are captured before del_routing_info_unlocked() drops them.
-                                its_expired_offers.push_back(
-                                        {{service, instance, major}, ANY_PORT, info->get_endpoint(true), info->get_endpoint(false)});
-                            } else {
-                                std::chrono::milliseconds its_new_ttl(precise_ttl - _elapsed);
-                                info->set_precise_ttl(its_new_ttl);
-                            }
-                        }
+            for (const auto& [service_instance, info] : services_remote_) {
+                ttl_t its_ttl = info->get_ttl();
+                if (its_ttl < DEFAULT_TTL) { // do not touch "forever"
+                    std::chrono::milliseconds precise_ttl = info->get_precise_ttl();
+                    if (precise_ttl.count() < _elapsed.count() || precise_ttl.count() == 0) {
+                        info->set_ttl(0);
+                        // The endpoints are captured before del_routing_info_unlocked() drops them.
+                        its_expired_offers.push_back({service_instance, ANY_PORT, info->get_endpoint(true), info->get_endpoint(false)});
+                    } else {
+                        std::chrono::milliseconds its_new_ttl(precise_ttl - _elapsed);
+                        info->set_precise_ttl(its_new_ttl);
                     }
                 }
             }
@@ -2003,12 +1981,7 @@ bool routing_manager_impl::update_routing_info(std::chrono::milliseconds _elapse
 
 bool routing_manager_impl::has_remote_routing_info(service_t _service, instance_t _instance, major_version_t _major) const {
     std::scoped_lock its_lock{services_remote_mutex_};
-    if (auto found_service = services_remote_.find(_service); found_service != services_remote_.end()) {
-        if (auto found_instance = found_service->second.find(_instance); found_instance != found_service->second.end()) {
-            return found_instance->second.count(_major) > 0;
-        }
-    }
-    return false;
+    return services_remote_.count({_service, _instance, _major}) > 0;
 }
 
 std::shared_ptr<boardnet_endpoint> routing_manager_impl::get_remote_client_endpoint(service_t _service, instance_t _instance,
@@ -2036,25 +2009,18 @@ routing_manager_impl::expired_offers_t routing_manager_impl::expire_services_unl
 
     const bool expire_all = _range.is_any();
 
-    for (auto& [service, instances] : get_services_remote()) {
-        for (auto& [instance, majors] : instances) {
-            for (auto& [major, info] : majors) {
-                boost::asio::ip::address its_address;
-                std::shared_ptr<client_endpoint> its_client_endpoint =
-                        std::dynamic_pointer_cast<client_endpoint>(info->get_endpoint(_reliable));
-                if (!its_client_endpoint && expire_all) {
-                    its_client_endpoint = std::dynamic_pointer_cast<client_endpoint>(info->get_endpoint(!_reliable));
-                }
-                if (its_client_endpoint) {
-                    if ((expire_all || _range.contains(its_client_endpoint->get_remote_port()))
-                        && its_client_endpoint->get_remote_address(its_address) && its_address == _address) {
-                        // The endpoints are captured before del_routing_info_unlocked() drops them.
-                        its_expired_offers.push_back({{service, instance, major},
-                                                      its_client_endpoint->get_remote_port(),
-                                                      info->get_endpoint(true),
-                                                      info->get_endpoint(false)});
-                    }
-                }
+    for (const auto& [service_instance, info] : get_services_remote()) {
+        boost::asio::ip::address its_address;
+        std::shared_ptr<client_endpoint> its_client_endpoint = std::dynamic_pointer_cast<client_endpoint>(info->get_endpoint(_reliable));
+        if (!its_client_endpoint && expire_all) {
+            its_client_endpoint = std::dynamic_pointer_cast<client_endpoint>(info->get_endpoint(!_reliable));
+        }
+        if (its_client_endpoint) {
+            if ((expire_all || _range.contains(its_client_endpoint->get_remote_port()))
+                && its_client_endpoint->get_remote_address(its_address) && its_address == _address) {
+                // The endpoints are captured before del_routing_info_unlocked() drops them.
+                its_expired_offers.push_back(
+                        {service_instance, its_client_endpoint->get_remote_port(), info->get_endpoint(true), info->get_endpoint(false)});
             }
         }
     }
@@ -2803,23 +2769,20 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             VSOMEIP_INFO_P << "Stop offered services.";
             std::vector<std::shared_ptr<serviceinfo>> _service_infos;
             // send StopOffer messages for remotely offered services on this node
-            for (const auto& [service, instances] : get_offered_services()) {
-                for (const auto& [instance, versions] : instances) {
-                    for (const auto& [major, info] : versions) {
-                        bool has_reliable(info->get_endpoint(true) != nullptr);
-                        bool has_unreliable(info->get_endpoint(false) != nullptr);
-                        if (has_reliable || has_unreliable) {
-                            std::scoped_lock service_state_lock{services_state_mutex_};
-                            const client_t its_client(find_local_provider(service, instance, major, service_state_lock));
-                            VSOMEIP_WARNING_P << "Service " << hex4(service) << "." << hex4(instance) << "." << static_cast<int>(major)
-                                              << " still offered by " << hex4(its_client);
-                        }
-
-                        // collect stop offers to be sent out
-                        discovery_->stop_offer_service(info); // does book-keeping changes only due to stop()
-                        _service_infos.push_back(info);
-                    }
+            for (const auto& [service_instance, info] : get_offered_services()) {
+                const auto& [service, instance, major] = service_instance;
+                bool has_reliable(info->get_endpoint(true) != nullptr);
+                bool has_unreliable(info->get_endpoint(false) != nullptr);
+                if (has_reliable || has_unreliable) {
+                    std::scoped_lock service_state_lock{services_state_mutex_};
+                    const client_t its_client(find_local_provider(service, instance, major, service_state_lock));
+                    VSOMEIP_WARNING_P << "Service " << hex4(service) << "." << hex4(instance) << "." << static_cast<int>(major)
+                                      << " still offered by " << hex4(its_client);
                 }
+
+                // collect stop offers to be sent out
+                discovery_->stop_offer_service(info); // does book-keeping changes only due to stop()
+                _service_infos.push_back(info);
             }
             // send collected stop offers packed together in one ore multiple SD messages
             discovery_->send_collected_stop_offers(_service_infos);
@@ -2845,16 +2808,13 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
                 std::scoped_lock its_lock{services_remote_mutex_};
                 its_remote_services = services_remote_;
             }
-            for (const auto& [service, instances] : its_remote_services) {
-                for (const auto& [instance, majors] : instances) {
-                    for (const auto& [major, info] : majors) {
-                        const bool has_reliable(info->get_endpoint(true));
-                        const bool has_unreliable(info->get_endpoint(false));
-                        del_routing_info(service, instance, major, has_reliable, has_unreliable, true);
-                        // clear all cached payloads of remote services
-                        unset_all_eventpayloads(service, instance, major);
-                    }
-                }
+            for (const auto& [service_instance, info] : its_remote_services) {
+                const auto& [service, instance, major] = service_instance;
+                const bool has_reliable(info->get_endpoint(true));
+                const bool has_unreliable(info->get_endpoint(false));
+                del_routing_info(service, instance, major, has_reliable, has_unreliable, true);
+                // clear all cached payloads of remote services
+                unset_all_eventpayloads(service, instance, major);
             }
 
             // flush SOME/IP-SD
@@ -2892,13 +2852,9 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
 
             // Reset relevant in service info
             VSOMEIP_INFO_P << "Reset service info.";
-            for (const auto& [service, instances] : get_offered_services()) {
-                for (const auto& [instance, majors] : instances) {
-                    for (const auto& [major, info] : majors) {
-                        info->set_ttl(DEFAULT_TTL);
-                        info->set_is_in_mainphase(false);
-                    }
-                }
+            for (const auto& [service_instance, info] : get_offered_services()) {
+                info->set_ttl(DEFAULT_TTL);
+                info->set_is_in_mainphase(false);
             }
 
             // Switch SD back to normal operation
@@ -2912,14 +2868,10 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             // if there are any offered services, start offers watchdog
             // TODO: this is awkward as hell - why are we passing services without endpoints to `discovery_`?
             bool trigger_offer_watchdog = false;
-            for (const auto& [service, instances] : get_offered_services()) {
-                for (const auto& [instance, majors] : instances) {
-                    for (const auto& [major, info] : majors) {
-                        if (info->get_endpoint(true) != nullptr || info->get_endpoint(false) != nullptr) {
-                            trigger_offer_watchdog = true;
-                            break;
-                        }
-                    }
+            for (const auto& [service_instance, info] : get_offered_services()) {
+                if (info->get_endpoint(true) != nullptr || info->get_endpoint(false) != nullptr) {
+                    trigger_offer_watchdog = true;
+                    break;
                 }
             }
             if (trigger_offer_watchdog) {
@@ -2939,12 +2891,8 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
 
             // Trigger initial offer phase for relevant services
             VSOMEIP_INFO_P << "Offer services.";
-            for (const auto& [service, instances] : get_offered_services()) {
-                for (const auto& [instance, majors] : instances) {
-                    for (const auto& [major, info] : majors) {
-                        discovery_->offer_service(info);
-                    }
-                }
+            for (const auto& [service_instance, info] : get_offered_services()) {
+                discovery_->offer_service(info);
             }
 
             init_pending_services();
@@ -3076,26 +3024,22 @@ void routing_manager_impl::add_requested_service(client_t _client, service_t _se
                                                  minor_version_t _minor) {
 
     std::scoped_lock ist_lock{requested_services_mutex_};
-    requested_services_[_service][_instance][_major][_minor].insert(_client);
+    requested_services_[{_service, _instance, _major}][_minor].insert(_client);
 }
 
 std::vector<versioned_service_instance_t> routing_manager_impl::get_requested_services(client_t _client) const {
     std::scoped_lock ist_lock{requested_services_mutex_};
     std::vector<versioned_service_instance_t> its_requests;
-    for (const auto& [service, instances] : requested_services_) {
-        for (const auto& [instance, majors] : instances) {
-            bool requested = false;
-            for (const auto& [major, minors] : majors) {
-                for (const auto& [minor, clients] : minors) {
-                    if (clients.count(_client) > 0) {
-                        its_requests.push_back(versioned_service_instance_t{.service = service, .instance = instance, .major = major});
-                        requested = true;
-                        break;
-                    }
-                }
-                if (requested) {
-                    break;
-                }
+    for (const auto& [requested_service, minors] : requested_services_) {
+        // only the lowest requested major per (service, instance)
+        if (!its_requests.empty() && its_requests.back().service == requested_service.service
+            && its_requests.back().instance == requested_service.instance) {
+            continue;
+        }
+        for (const auto& [minor, clients] : minors) {
+            if (clients.count(_client) > 0) {
+                its_requests.push_back(requested_service);
+                break;
             }
         }
     }
@@ -3107,17 +3051,11 @@ bool routing_manager_impl::is_requester(client_t _client, service_t _service, in
 
     // Check BOTH the concrete and the wildcard (ANY_SERVICE/ANY_INSTANCE) nodes so wildcard requesters aren't missed.
     for (const service_t its_service_key : {_service, ANY_SERVICE}) {
-        const auto found_service = requested_services_.find(its_service_key);
-        if (found_service == requested_services_.end()) {
-            continue;
-        }
         for (const instance_t its_instance_key : {_instance, ANY_INSTANCE}) {
-            const auto found_instance = found_service->second.find(its_instance_key);
-            if (found_instance == found_service->second.end()) {
-                continue;
-            }
-            for (const auto& [major, minors_map] : found_instance->second) {
-                for (const auto& [minor, clients] : minors_map) {
+            auto [requests_begin, requests_end] = requested_instance_range_unlocked(its_service_key, its_instance_key);
+            for (auto request_it = requests_begin; request_it != requests_end; ++request_it) {
+                const auto& [requested_service, minors] = *request_it;
+                for (const auto& [minor, clients] : minors) {
                     if (clients.find(_client) != clients.end()) {
                         return true;
                     }
@@ -3132,16 +3070,10 @@ bool routing_manager_impl::has_client_requested(client_t _client, service_t _ser
     std::scoped_lock its_lock{requested_services_mutex_};
 
     // Concrete-only lookup (no ANY_SERVICE / ANY_INSTANCE widening)
-    const auto found_service = requested_services_.find(_service);
-    if (found_service == requested_services_.end()) {
-        return false;
-    }
-    const auto found_instance = found_service->second.find(_instance);
-    if (found_instance == found_service->second.end()) {
-        return false;
-    }
-    for (const auto& [major, minors_map] : found_instance->second) {
-        for (const auto& [minor, clients] : minors_map) {
+    auto [requests_begin, requests_end] = requested_instance_range_unlocked(_service, _instance);
+    for (auto request_it = requests_begin; request_it != requests_end; ++request_it) {
+        const auto& [requested_service, minors] = *request_it;
+        for (const auto& [minor, clients] : minors) {
             if (clients.find(_client) != clients.end()) {
                 return true;
             }
@@ -3154,19 +3086,14 @@ std::set<client_t> routing_manager_impl::collect_requesters(service_t _service, 
     std::scoped_lock its_lock{requested_services_mutex_};
     std::set<client_t> its_requesters;
 
-    const auto found_service = requested_services_.find(_service);
-    if (found_service == requested_services_.end()) {
-        return its_requesters;
-    }
     // Union the concrete instance with the ANY_INSTANCE wildcard.
     for (const instance_t its_instance_key : {_instance, ANY_INSTANCE}) {
-        const auto found_instance = found_service->second.find(its_instance_key);
-        if (found_instance != found_service->second.end()) {
-            for (const auto& [major, minors_map] : found_instance->second) {
-                if (major == _major || major == ANY_MAJOR || _major == ANY_MAJOR) {
-                    for (const auto& [minor, clients] : minors_map) {
-                        its_requesters.insert(clients.cbegin(), clients.cend());
-                    }
+        auto [requests_begin, requests_end] = requested_instance_range_unlocked(_service, its_instance_key);
+        for (auto request_it = requests_begin; request_it != requests_end; ++request_it) {
+            const auto& [requested_service, minors] = *request_it;
+            if (requested_service.major == _major || requested_service.major == ANY_MAJOR || _major == ANY_MAJOR) {
+                for (const auto& [minor, clients] : minors) {
+                    its_requesters.insert(clients.cbegin(), clients.cend());
                 }
             }
         }
@@ -3185,25 +3112,26 @@ bool routing_manager_impl::has_requester(service_t _service, instance_t _instanc
 bool routing_manager_impl::has_requester_unlocked(service_t _service, instance_t _instance, major_version_t _major,
                                                   minor_version_t _minor) {
 
-    auto found_service = requested_services_.find(_service);
-    if (found_service == requested_services_.end()) {
-        found_service = requested_services_.find(ANY_SERVICE);
-        if (found_service == requested_services_.end()) {
+    service_t its_service{_service};
+    if (!is_service_requested_unlocked(its_service)) {
+        its_service = ANY_SERVICE;
+        if (!is_service_requested_unlocked(its_service)) {
             return false;
         }
     }
 
-    auto found_instance = found_service->second.find(_instance);
-    if (found_instance == found_service->second.end()) {
-        found_instance = found_service->second.find(ANY_INSTANCE);
-        if (found_instance == found_service->second.end()) {
+    auto [requests_begin, requests_end] = requested_instance_range_unlocked(its_service, _instance);
+    if (requests_begin == requests_end) {
+        std::tie(requests_begin, requests_end) = requested_instance_range_unlocked(its_service, ANY_INSTANCE);
+        if (requests_begin == requests_end) {
             return false;
         }
     }
 
-    for (const auto& [major, minors_map] : found_instance->second) {
-        if (major == _major || major == ANY_MAJOR || _major == ANY_MAJOR) {
-            for (const auto& [minor, clients] : minors_map) {
+    for (auto request_it = requests_begin; request_it != requests_end; ++request_it) {
+        const auto& [requested_service, minors] = *request_it;
+        if (requested_service.major == _major || requested_service.major == ANY_MAJOR || _major == ANY_MAJOR) {
+            for (const auto& [minor, clients] : minors) {
                 if (minor <= _minor || minor == ANY_MINOR || _minor == ANY_MINOR) {
                     return true;
                 }
@@ -3212,6 +3140,16 @@ bool routing_manager_impl::has_requester_unlocked(service_t _service, instance_t
     }
 
     return false;
+}
+
+bool routing_manager_impl::is_service_requested_unlocked(service_t _service) const {
+    const auto its_lowest = requested_services_.lower_bound({_service, 0, 0});
+    return its_lowest != requested_services_.end() && its_lowest->first.service == _service;
+}
+
+std::pair<routing_manager_impl::requested_services_t::const_iterator, routing_manager_impl::requested_services_t::const_iterator>
+routing_manager_impl::requested_instance_range_unlocked(service_t _service, instance_t _instance) const {
+    return {requested_services_.lower_bound({_service, _instance, 0}), requested_services_.upper_bound({_service, _instance, ANY_MAJOR})};
 }
 
 std::set<eventgroup_t> routing_manager_impl::get_subscribed_eventgroups(service_t _service, instance_t _instance, major_version_t _major) {
@@ -3835,29 +3773,9 @@ void routing_manager_impl::clear_service_info(service_t _service, instance_t _in
         std::scoped_lock its_lock(services_mutex_, services_remote_mutex_);
         // Clear only this major's entry -- other majors of the same (service, instance) may
         // still be valid and must not be affected.
-        if (auto found_service = services_.find(_service); found_service != services_.end()) {
-            if (auto found_instance = found_service->second.find(_instance); found_instance != found_service->second.end()) {
-                found_instance->second.erase(_major);
-                if (found_instance->second.empty()) {
-                    found_service->second.erase(found_instance);
-                    if (found_service->second.empty()) {
-                        services_.erase(found_service);
-                    }
-                }
-            }
-        }
+        services_.erase({_service, _instance, _major});
         if (!its_info->is_local()) {
-            if (auto found_service = services_remote_.find(_service); found_service != services_remote_.end()) {
-                if (auto found_instance = found_service->second.find(_instance); found_instance != found_service->second.end()) {
-                    found_instance->second.erase(_major);
-                    if (found_instance->second.empty()) {
-                        found_service->second.erase(found_instance);
-                        if (found_service->second.empty()) {
-                            services_remote_.erase(found_service);
-                        }
-                    }
-                }
-            }
+            services_remote_.erase({_service, _instance, _major});
         }
     }
 }
@@ -3865,38 +3783,36 @@ void routing_manager_impl::clear_service_info(service_t _service, instance_t _in
 std::shared_ptr<serviceinfo> routing_manager_impl::find_service(service_t _service, instance_t _instance, major_version_t _major) const {
     std::shared_ptr<serviceinfo> its_info;
     std::scoped_lock its_lock(services_mutex_);
-    auto found_service = services_.find(_service);
-    if (found_service != services_.end()) {
-        auto found_instance = found_service->second.find(_instance);
-        if (found_instance != found_service->second.end()) {
-            if (_major == ANY_MAJOR) {
-                if (found_instance->second.size() > 1) {
-                    VSOMEIP_ERROR_P << "find_service(" << hex4(_service) << "." << hex4(_instance) << ") called with ANY_MAJOR while "
-                                    << found_instance->second.size() << " major versions are offered; arbitrarily returning major "
-                                    << static_cast<uint32_t>(found_instance->second.begin()->first);
-                }
-                return found_instance->second.begin()->second;
-            } else {
-                if (auto found_version = found_instance->second.find(_major); found_version != found_instance->second.end()) {
-                    its_info = found_version->second;
-                }
+    if (_major == ANY_MAJOR) {
+        auto [services_begin, services_end] = service_instance_range_unlocked(_service, _instance);
+        if (services_begin != services_end) {
+            if (const auto its_majors = std::distance(services_begin, services_end); its_majors > 1) {
+                VSOMEIP_ERROR_P << "find_service(" << hex4(_service) << "." << hex4(_instance) << ") called with ANY_MAJOR while "
+                                << its_majors << " major versions are offered; arbitrarily returning major "
+                                << static_cast<uint32_t>(services_begin->first.major);
             }
+            return services_begin->second;
         }
+    } else if (auto found_service = services_.find({_service, _instance, _major}); found_service != services_.end()) {
+        its_info = found_service->second;
     }
     return its_info;
 }
 
 std::map<major_version_t, std::shared_ptr<serviceinfo>> routing_manager_impl::find_services(service_t _service,
                                                                                             instance_t _instance) const {
+    std::map<major_version_t, std::shared_ptr<serviceinfo>> its_services;
     std::scoped_lock its_lock(services_mutex_);
-    auto found_service = services_.find(_service);
-    if (found_service != services_.end()) {
-        auto found_instance = found_service->second.find(_instance);
-        if (found_instance != found_service->second.end()) {
-            return found_instance->second;
-        }
+    auto [services_begin, services_end] = service_instance_range_unlocked(_service, _instance);
+    for (auto service_it = services_begin; service_it != services_end; ++service_it) {
+        its_services.emplace(service_it->first.major, service_it->second);
     }
-    return {};
+    return its_services;
+}
+
+std::pair<versioned_services_t::const_iterator, versioned_services_t::const_iterator>
+routing_manager_impl::service_instance_range_unlocked(service_t _service, instance_t _instance) const {
+    return {services_.lower_bound({_service, _instance, 0}), services_.upper_bound({_service, _instance, ANY_MAJOR})};
 }
 
 versioned_services_t routing_manager_impl::get_services() const {
@@ -3940,11 +3856,11 @@ std::shared_ptr<serviceinfo> routing_manager_impl::create_service_info(service_t
     std::shared_ptr<serviceinfo> its_info = std::make_shared<serviceinfo>(_service, _instance, _major, _minor, _ttl, _is_local_service);
     {
         std::scoped_lock its_lock(services_mutex_);
-        services_[_service][_instance][_major] = its_info;
+        services_[{_service, _instance, _major}] = its_info;
     }
     if (!_is_local_service) {
         std::scoped_lock its_lock(services_remote_mutex_);
-        services_remote_[_service][_instance][_major] = its_info;
+        services_remote_[{_service, _instance, _major}] = its_info;
     }
     return its_info;
 }

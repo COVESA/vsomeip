@@ -742,15 +742,11 @@ void service_discovery_impl::insert_offer_entries(std::vector<std::shared_ptr<me
     if (is_suspended_) {
         return;
     }
-    for (const auto& services : _services) {
-        for (const auto& instances : services.second) {
-            for (auto const& majors : instances.second) {
-                // Only insert services that are ready to be offered. A service configured with both
-                // reliable and unreliable endpoints is withheld until BOTH endpoints are up.
-                if ((_ignore_phase || majors.second->is_in_mainphase()) && majors.second->is_ready_to_offer()) {
-                    insert_offer_service(_messages, majors.second);
-                }
-            }
+    for (const auto& [service_instance, info] : _services) {
+        // Only insert services that are ready to be offered. A service configured with both
+        // reliable and unreliable endpoints is withheld until BOTH endpoints are up.
+        if ((_ignore_phase || info->is_in_mainphase()) && info->is_ready_to_offer()) {
+            insert_offer_service(_messages, info);
         }
     }
 }
@@ -2471,19 +2467,8 @@ void service_discovery_impl::offer_service(const std::shared_ptr<serviceinfo>& _
     major_version_t major_version = _info->get_major();
 
     std::scoped_lock its_lock(collected_offers_mutex_);
-    // check if offer is in map
-    bool found(false);
-    if (auto const service_it = collected_offers_.find(service); service_it != collected_offers_.end()) {
-
-        if (auto const instance_it = service_it->second.find(instance); instance_it != service_it->second.end()) {
-            if (auto const major_it = instance_it->second.find(major_version); major_it != instance_it->second.end()) {
-                found = true;
-            }
-        }
-    }
-    if (!found) {
-        collected_offers_[service][instance][major_version] = _info;
-    }
+    // no-op if the offer is already collected
+    collected_offers_.emplace(versioned_service_instance_t{service, instance, major_version}, _info);
 }
 
 void service_discovery_impl::start_find_debounce_timer(std::chrono::milliseconds _duration) {
@@ -2582,7 +2567,6 @@ void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system
     versioned_services_t repetition_phase_offers;
     bool new_offers(false);
     {
-        std::vector<services_t::iterator> non_someip_services;
         std::scoped_lock its_lock(collected_offers_mutex_);
         if (collected_offers_.size()) {
             repetition_phase_offers = collected_offers_;
@@ -2723,12 +2707,8 @@ void service_discovery_impl::move_offers_into_main_phase(const std::shared_ptr<b
     // this function set flag on all serviceinfos bound to this timer that they
     // will be included in the cyclic offers from now on
     if (const auto timer = repetition_phase_timers_.find(_timer); timer != repetition_phase_timers_.end()) {
-        for (const auto& services : timer->second) {
-            for (const auto& instances : services.second) {
-                for (const auto& majors : instances.second) {
-                    majors.second->set_is_in_mainphase(true);
-                }
-            }
+        for (const auto& [service_instance, info] : timer->second) {
+            info->set_is_in_mainphase(true);
         }
         repetition_phase_timers_.erase(_timer);
     }
@@ -2742,21 +2722,10 @@ void service_discovery_impl::stop_offer_service(const std::shared_ptr<serviceinf
     major_version_t const major = _info->get_major();
     bool stop_offer_required(false);
     auto remove_from_container = [service, instance, major, &stop_offer_required, &_info](auto& container) {
-        if (auto service_it = container.find(service); service_it != container.end()) {
-            if (auto instance_it = service_it->second.find(instance); instance_it != service_it->second.end()) {
-                if (auto major_it = instance_it->second.find(major); major_it != instance_it->second.end()) {
-                    if (major_it->second == _info) {
-                        stop_offer_required = true;
-                        instance_it->second.erase(major_it);
-                        if (instance_it->second.empty()) {
-                            service_it->second.erase(instance_it);
-                            if (service_it->second.empty()) {
-                                container.erase(service_it);
-                            }
-                        }
-                    }
-                }
-            }
+        if (auto found_service = container.find({service, instance, major});
+            found_service != container.end() && found_service->second == _info) {
+            stop_offer_required = true;
+            container.erase(found_service);
         }
     };
     // Delete from initial phase offers
@@ -2899,12 +2868,9 @@ void service_discovery_impl::send_uni_or_multicast_offerservice(const std::share
 bool service_discovery_impl::is_in_initial_wait_phase(const std::shared_ptr<const serviceinfo>& _info) {
     // Offers stay in collected_offers_ until the offer debounce timer moves them into the repetition phase
     std::scoped_lock its_lock(collected_offers_mutex_);
-    if (auto const service_it = collected_offers_.find(_info->get_service()); service_it != collected_offers_.end()) {
-        if (auto const instance_it = service_it->second.find(_info->get_instance()); instance_it != service_it->second.end()) {
-            if (auto const major_it = instance_it->second.find(_info->get_major()); major_it != instance_it->second.end()) {
-                return major_it->second == _info;
-            }
-        }
+    if (auto const it = collected_offers_.find({_info->get_service(), _info->get_instance(), _info->get_major()});
+        it != collected_offers_.end()) {
+        return it->second == _info;
     }
     return false;
 }

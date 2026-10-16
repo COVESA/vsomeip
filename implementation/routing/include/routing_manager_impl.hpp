@@ -353,6 +353,17 @@ private:
 
     bool is_requester(client_t _client, service_t _service, instance_t _instance);
 
+    using requested_services_t = std::map<versioned_service_instance_t, std::map<minor_version_t, std::set<client_t>>>;
+
+    // requested_services_mutex_ must be held
+    bool is_service_requested_unlocked(service_t _service) const;
+    // requested_services_mutex_ must be held; contiguous run of all majors requested for (_service, _instance)
+    std::pair<requested_services_t::const_iterator, requested_services_t::const_iterator>
+    requested_instance_range_unlocked(service_t _service, instance_t _instance) const;
+    // services_mutex_ must be held; contiguous run of all majors of (_service, _instance)
+    std::pair<versioned_services_t::const_iterator, versioned_services_t::const_iterator>
+    service_instance_range_unlocked(service_t _service, instance_t _instance) const;
+
     void call_sd_endpoint_connected(const boost::system::error_code& _error, service_t _service, instance_t _instance,
                                     major_version_t _major, const std::shared_ptr<boardnet_endpoint>& _endpoint,
                                     std::shared_ptr<boost::asio::steady_timer> _timer);
@@ -451,7 +462,7 @@ private:
     std::shared_ptr<sd::service_discovery> discovery_;
 
     mutable std::mutex requested_services_mutex_;
-    std::map<service_t, std::map<instance_t, std::map<major_version_t, std::map<minor_version_t, std::set<client_t>>>>> requested_services_;
+    requested_services_t requested_services_;
 
     std::shared_ptr<serviceinfo> sd_info_;
 
