@@ -408,33 +408,22 @@ bool event::prepare_update_payload_unlocked(const std::shared_ptr<payload>& _pay
 void event::add_ref(client_t _client, bool _is_provided) {
 
     std::scoped_lock its_lock(refs_mutex_);
-    auto its_client = refs_.find(_client);
-    if (its_client == refs_.end()) {
-        refs_[_client][_is_provided] = 1;
+    auto its_ref = refs_.find({_client, _is_provided});
+    if (its_ref == refs_.end()) {
+        refs_[{_client, _is_provided}] = 1;
     } else {
-        auto its_provided = its_client->second.find(_is_provided);
-        if (its_provided == its_client->second.end()) {
-            refs_[_client][_is_provided] = 1;
-        } else {
-            its_provided->second++;
-        }
+        its_ref->second++;
     }
 }
 
 void event::remove_ref(client_t _client, bool _is_provided) {
 
     std::scoped_lock its_lock(refs_mutex_);
-    auto its_client = refs_.find(_client);
-    if (its_client != refs_.end()) {
-        auto its_provided = its_client->second.find(_is_provided);
-        if (its_provided != its_client->second.end()) {
-            its_provided->second--;
-            if (0 == its_provided->second) {
-                its_client->second.erase(_is_provided);
-                if (0 == its_client->second.size()) {
-                    refs_.erase(_client);
-                }
-            }
+    auto its_ref = refs_.find({_client, _is_provided});
+    if (its_ref != refs_.end()) {
+        its_ref->second--;
+        if (0 == its_ref->second) {
+            refs_.erase(its_ref);
         }
     }
 }
@@ -604,16 +593,8 @@ void event::clear_subscribers() {
 bool event::has_ref(client_t _client, bool _is_provided) {
 
     std::scoped_lock its_lock(refs_mutex_);
-    auto its_client = refs_.find(_client);
-    if (its_client != refs_.end()) {
-        auto its_provided = its_client->second.find(_is_provided);
-        if (its_provided != its_client->second.end()) {
-            if (its_provided->second > 0) {
-                return true;
-            }
-        }
-    }
-    return false;
+    auto its_ref = refs_.find({_client, _is_provided});
+    return its_ref != refs_.end() && its_ref->second > 0;
 }
 
 bool event::is_shadow() const {

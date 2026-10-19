@@ -243,7 +243,8 @@ private:
     std::map<uint32_t, std::shared_ptr<payload>> updated_security_policies_;
 
     mutable std::mutex requester_policies_mutex_;
-    std::map<uint32_t, std::map<uint32_t, std::set<std::shared_ptr<policy>>>> requester_policies_;
+    // (uid, gid)
+    std::map<std::pair<uint32_t, uint32_t>, std::set<std::shared_ptr<policy>>> requester_policies_;
 
     // Tracks session ids per client.
     session_tracker sessions_;

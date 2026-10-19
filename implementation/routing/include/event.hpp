@@ -164,7 +164,8 @@ private:
     std::atomic<bool> is_provided_;
 
     std::mutex refs_mutex_;
-    std::map<client_t, std::map<bool, uint32_t>> refs_;
+    // (client, is_provided) -> reference count
+    std::map<std::pair<client_t, bool>, uint32_t> refs_;
 
     std::atomic<bool> is_shadow_;
     std::atomic<bool> is_cache_placeholder_;

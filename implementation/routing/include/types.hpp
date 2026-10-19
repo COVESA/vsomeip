@@ -23,8 +23,6 @@ typedef std::map<versioned_service_instance_t, std::shared_ptr<serviceinfo>> ver
 
 class eventgroupinfo;
 
-typedef std::map<service_t, std::map<instance_t, std::map<eventgroup_t, std::shared_ptr<eventgroupinfo>>>> eventgroups_t;
-
 enum class remote_subscription_state_e : uint8_t { SUBSCRIPTION_PENDING, SUBSCRIPTION_ACKED, SUBSCRIPTION_NACKED };
 
 typedef uint16_t remote_subscription_id_t;

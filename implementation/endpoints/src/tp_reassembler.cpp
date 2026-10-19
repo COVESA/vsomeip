@@ -48,47 +48,28 @@ std::pair<bool, message_buffer_t> tp_reassembler::process_tp_message(const byte_
 
     std::scoped_lock its_lock(mutex_);
     ret.first = false;
-    const auto found_ip = tp_messages_.find(_address);
-    if (found_ip != tp_messages_.end()) {
-        const auto found_port = found_ip->second.find(_port);
-        if (found_port != found_ip->second.end()) {
-            auto found_tp_msg = found_port->second.find(its_tp_message_id);
-            if (found_tp_msg != found_port->second.end()) {
-                if (found_tp_msg->second.first == its_session) {
-                    // received additional segment for already known message
-                    if (found_tp_msg->second.second.add_segment(_data, _data_size)) {
-                        // message is complete
-                        ret.first = true;
-                        ret.second = found_tp_msg->second.second.get_message();
-                        // cleanup tp_message as message was moved and cleanup map
-                        found_port->second.erase(its_tp_message_id);
-                        if (found_port->second.empty()) {
-                            found_ip->second.erase(found_port);
-                            if (found_ip->second.empty()) {
-                                tp_messages_.erase(found_ip);
-                            }
-                        }
-                    }
-                } else {
-                    VSOMEIP_WARNING_P << "Received new segment although old one is not finished yet. Dropping old. (" << hex4(its_client)
-                                      << ") [" << hex4(its_service) << "." << hex4(its_method) << "." << hex2(its_interface_version) << "."
-                                      << hex2(static_cast<uint8_t>(its_msg_type)) << "] Old: 0x" << hex4(found_tp_msg->second.first)
-                                      << ", new: 0x" << hex4(its_session);
-                    // new segment with different session id -> throw away current
-                    found_tp_msg->second.first = its_session;
-                    found_tp_msg->second.second = tp_message(_data, _data_size, max_message_size_);
-                }
-            } else {
-                found_port->second.emplace(
-                        std::make_pair(its_tp_message_id, std::make_pair(its_session, tp_message(_data, _data_size, max_message_size_))));
+    const auto its_key = std::make_tuple(_address, _port, its_tp_message_id);
+    if (auto found_tp_msg = tp_messages_.find(its_key); found_tp_msg != tp_messages_.end()) {
+        if (found_tp_msg->second.first == its_session) {
+            // received additional segment for already known message
+            if (found_tp_msg->second.second.add_segment(_data, _data_size)) {
+                // message is complete
+                ret.first = true;
+                ret.second = found_tp_msg->second.second.get_message();
+                // cleanup tp_message as message was moved
+                tp_messages_.erase(found_tp_msg);
             }
         } else {
-            found_ip->second[_port].emplace(
-                    std::make_pair(its_tp_message_id, std::make_pair(its_session, tp_message(_data, _data_size, max_message_size_))));
+            VSOMEIP_WARNING_P << "Received new segment although old one is not finished yet. Dropping old. (" << hex4(its_client) << ") ["
+                              << hex4(its_service) << "." << hex4(its_method) << "." << hex2(its_interface_version) << "."
+                              << hex2(static_cast<uint8_t>(its_msg_type)) << "] Old: 0x" << hex4(found_tp_msg->second.first) << ", new: 0x"
+                              << hex4(its_session);
+            // new segment with different session id -> throw away current
+            found_tp_msg->second.first = its_session;
+            found_tp_msg->second.second = tp_message(_data, _data_size, max_message_size_);
         }
     } else {
-        tp_messages_[_address][_port].emplace(
-                std::make_pair(its_tp_message_id, std::make_pair(its_session, tp_message(_data, _data_size, max_message_size_))));
+        tp_messages_.emplace(its_key, std::make_pair(its_session, tp_message(_data, _data_size, max_message_size_)));
     }
     return ret;
 }
@@ -96,36 +77,22 @@ std::pair<bool, message_buffer_t> tp_reassembler::process_tp_message(const byte_
 bool tp_reassembler::cleanup_unfinished_messages() {
     std::scoped_lock its_lock(mutex_);
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
-    for (auto ip_iter = tp_messages_.begin(); ip_iter != tp_messages_.end();) {
-        for (auto port_iter = ip_iter->second.begin(); port_iter != ip_iter->second.end();) {
-            for (auto tp_id_iter = port_iter->second.begin(); tp_id_iter != port_iter->second.end();) {
-                if (std::chrono::duration_cast<std::chrono::milliseconds>(now - tp_id_iter->second.second.get_creation_time()).count()
-                    > 5000) {
-                    // message is older than 5 seconds delete it
-                    const auto its_service = static_cast<service_t>(tp_id_iter->first >> 48);
-                    const auto its_method = static_cast<method_t>(tp_id_iter->first >> 32);
-                    const auto its_client = static_cast<client_t>(tp_id_iter->first >> 16);
-                    const auto its_interface_version = static_cast<interface_version_t>(tp_id_iter->first >> 8);
-                    const auto its_msg_type = static_cast<message_type_e>(tp_id_iter->first >> 0);
-                    VSOMEIP_WARNING_P << "Deleting unfinished SOME/IP-TP message from: " << ip_iter->first.to_string() << ":"
-                                      << port_iter->first << " (" << hex4(its_client) << ") [" << hex4(its_service) << "."
-                                      << hex4(its_method) << "." << hex2(its_interface_version) << "."
-                                      << hex2(static_cast<uint8_t>(its_msg_type)) << "." << hex4(tp_id_iter->second.first) << "]";
-                    tp_id_iter = port_iter->second.erase(tp_id_iter);
-                } else {
-                    tp_id_iter++;
-                }
-            }
-            if (port_iter->second.empty()) {
-                port_iter = ip_iter->second.erase(port_iter);
-            } else {
-                port_iter++;
-            }
-        }
-        if (ip_iter->second.empty()) {
-            ip_iter = tp_messages_.erase(ip_iter);
+    for (auto tp_iter = tp_messages_.begin(); tp_iter != tp_messages_.end();) {
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - tp_iter->second.second.get_creation_time()).count() > 5000) {
+            // message is older than 5 seconds delete it
+            const auto& [its_address, its_port, its_tp_message_id] = tp_iter->first;
+            const auto its_service = static_cast<service_t>(its_tp_message_id >> 48);
+            const auto its_method = static_cast<method_t>(its_tp_message_id >> 32);
+            const auto its_client = static_cast<client_t>(its_tp_message_id >> 16);
+            const auto its_interface_version = static_cast<interface_version_t>(its_tp_message_id >> 8);
+            const auto its_msg_type = static_cast<message_type_e>(its_tp_message_id >> 0);
+            VSOMEIP_WARNING_P << "Deleting unfinished SOME/IP-TP message from: " << its_address.to_string() << ":" << its_port << " ("
+                              << hex4(its_client) << ") [" << hex4(its_service) << "." << hex4(its_method) << "."
+                              << hex2(its_interface_version) << "." << hex2(static_cast<uint8_t>(its_msg_type)) << "."
+                              << hex4(tp_iter->second.first) << "]";
+            tp_iter = tp_messages_.erase(tp_iter);
         } else {
-            ip_iter++;
+            tp_iter++;
         }
     }
     return !tp_messages_.empty();

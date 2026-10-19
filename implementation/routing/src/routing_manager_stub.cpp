@@ -1319,16 +1319,10 @@ bool routing_manager_stub::send_remove_security_policy_request(client_t _client,
 bool routing_manager_stub::add_requester_policies(uid_t _uid, gid_t _gid, const std::set<std::shared_ptr<policy>>& _policies) {
 
     std::scoped_lock its_lock{requester_policies_mutex_};
-    auto found_uid = requester_policies_.find(_uid);
-    if (found_uid != requester_policies_.end()) {
-        auto found_gid = found_uid->second.find(_gid);
-        if (found_gid != found_uid->second.end()) {
-            found_gid->second.insert(_policies.begin(), _policies.end());
-        } else {
-            found_uid->second[_gid] = _policies;
-        }
+    if (auto found_policies = requester_policies_.find({_uid, _gid}); found_policies != requester_policies_.end()) {
+        found_policies->second.insert(_policies.begin(), _policies.end());
     } else {
-        requester_policies_[_uid][_gid] = _policies;
+        requester_policies_[{_uid, _gid}] = _policies;
     }
 
     // Check whether clients with uid/gid are already connected.
@@ -1351,12 +1345,8 @@ bool routing_manager_stub::add_requester_policies(uid_t _uid, gid_t _gid, const 
 void routing_manager_stub::get_requester_policies(uid_t _uid, gid_t _gid, std::set<std::shared_ptr<policy>>& _policies) const {
 
     std::scoped_lock its_lock{requester_policies_mutex_};
-    auto found_uid = requester_policies_.find(_uid);
-    if (found_uid != requester_policies_.end()) {
-        auto found_gid = found_uid->second.find(_gid);
-        if (found_gid != found_uid->second.end()) {
-            _policies = found_gid->second;
-        }
+    if (auto found_policies = requester_policies_.find({_uid, _gid}); found_policies != requester_policies_.end()) {
+        _policies = found_policies->second;
     }
 }
 
