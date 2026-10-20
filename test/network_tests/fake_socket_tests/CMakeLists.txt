@@ -17,7 +17,7 @@ set(configuration_files
 )
 configure_files("${configuration_files}")
 
-add_library (fake_socket_helpers OBJECT
+add_library(fake_socket_helpers OBJECT
     helpers/app.cpp
     helpers/app_connection.cpp
     helpers/base_fake_socket_fixture.cpp
@@ -36,6 +36,8 @@ add_library (fake_socket_helpers OBJECT
     helpers/to_string.cpp
     main.cpp
 )
+
+target_compile_definitions(fake_socket_helpers PRIVATE FAKE_SOCKET_CONFIG_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(fake_socket_helpers
     ${VSOMEIP_NAME}-test
     ${Boost_LIBRARIES}
@@ -45,7 +47,7 @@ target_link_libraries(fake_socket_helpers
     vsomeip_utilities
 )
 
-set (TEST_SUITES
+set(TEST_SUITES
     stress_routing_info_server_reconnects
     stress_routing_info_server_reoffers
     stress_request_credentials_consistency
@@ -65,6 +67,7 @@ set (TEST_SUITES
     test_multiversion_aggregate_offering_events
     test_multicast_eventgroup
     test_send_offer_check
+    test_pending_offers_and_requests
     test_protocol_messages
     test_registration_ordering
     test_request_credentials
@@ -89,9 +92,10 @@ foreach(TEST_SUITE ${TEST_SUITES})
     add_executable(${TEST_SUITE_NAME} ${TEST_SUITE}.cpp)
     target_link_libraries(${TEST_SUITE_NAME} fake_socket_helpers)
     targets_add_default_dependencies("${TEST_SUITE_NAME}")
-    if (WITH_TEST_DISCOVERY)
+
+    if(WITH_TEST_DISCOVERY)
         include(GoogleTest)
-        gtest_add_tests(TARGET ${TEST_SUITE_NAME} TEST_LIST tests)
+        gtest_add_tests(TARGET ${TEST_SUITE_NAME} TEST_LIST tests TEST_PREFIX fake_socket_tests.)
     else()
         add_custom_test(NAME ${TEST_SUITE_NAME} COMMAND ${CMAKE_CURRENT_BINARY_DIR}/${TEST_SUITE_NAME})
     endif()

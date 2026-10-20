@@ -10,6 +10,7 @@
 
 #include "internal.hpp"
 
+#include <filesystem>
 #include <memory>
 
 #define LOCAL_LOG TEST_LOG << "[fixture] "
@@ -61,8 +62,18 @@ void base_fake_socket_fixture::reset_configuration_cache() {
     configuration_plugin_impl::get().clear_configurations();
 }
 
+std::string base_fake_socket_fixture::config_path(std::string const& _file_name) {
+    std::filesystem::path const its_path{_file_name};
+    if (its_path.is_absolute()) {
+        return _file_name;
+    }
+    auto const its_candidate = std::filesystem::path{FAKE_SOCKET_CONFIG_DIR} / its_path;
+    std::error_code its_error;
+    return std::filesystem::exists(its_candidate, its_error) ? its_candidate.string() : _file_name;
+}
+
 void base_fake_socket_fixture::use_configuration(std::string const& file_name) {
-    ::setenv("VSOMEIP_CONFIGURATION", file_name.c_str(), 1);
+    ::setenv("VSOMEIP_CONFIGURATION", config_path(file_name).c_str(), 1);
 }
 
 void base_fake_socket_fixture::create_app(std::string const& _name) {

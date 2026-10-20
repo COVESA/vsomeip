@@ -65,6 +65,13 @@ struct base_fake_socket_fixture : ::testing::Test {
     void use_configuration(std::string const& file_name);
 
     /**
+     * Resolves a relative configuration file name against the directory the test
+     * configurations are copied to at build time, so tests do not depend on the
+     * current working directory. Falls back to @p _file_name if no such file exists there.
+     */
+    static std::string config_path(std::string const& _file_name);
+
+    /**
      * Creates a testing::app. But does not grant access to it yet.
      */
     void create_app(std::string const& _name);

@@ -146,7 +146,7 @@ struct test_boardnet_helper : public base_fake_socket_fixture {
     app* start_application(std::string _app_name, std::string _config) {
         auto env{"VSOMEIP_CONFIGURATION_" + _app_name};
         if (!env_vars_.count(env)) {
-            ::setenv(env.c_str(), _config.c_str(), 1);
+            ::setenv(env.c_str(), config_path(_config).c_str(), 1);
             env_vars_.insert(env);
         }
         create_app(_app_name);
