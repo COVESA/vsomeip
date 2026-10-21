@@ -20,6 +20,10 @@
 #include "timeout_detector.hpp"
 #endif
 
+#ifdef USE_DLT
+#include <dlt/dlt.h>
+#endif
+
 /**
  * @brief Template for test main
  *
@@ -47,6 +51,9 @@
 [[nodiscard]] inline int test_main(int _argc, char** _argv, std::chrono::seconds _timeout = std::chrono::seconds(0),
                                    bool _abort_on_failure = true, std::function<void()> _setup = std::function<void()>(),
                                    std::function<void()> _tearDown = std::function<void()>(), bool _default_logger_config = true) {
+#ifdef USE_DLT
+    dlt_set_resend_timeout_atexit(0);
+#endif
 
     // setup new directory
     // .. if the caller did not already
