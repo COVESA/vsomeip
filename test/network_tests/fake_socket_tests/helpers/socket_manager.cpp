@@ -1333,25 +1333,34 @@ void socket_manager::set_netlink_connector_state(std::string const& _client, fak
 }
 
 void socket_manager::allow_ip_address_to_external(boost::asio::ip::address _ip, bool _allow) {
+    // The connections promote their socket handles while being blocked/disconnected, so they are
+    // only used after mtx_ is released: cannot hold mtx_ while destroying handle.
+    std::vector<std::shared_ptr<app_connection>> its_connections;
+    std::vector<std::shared_ptr<fake_socket_handle>> its_handles;
     {
         std::scoped_lock lock(mtx_);
-        for (auto [app_name, conn] : connections_) {
-            conn->block_reconnect_to_ip(_ip, !_allow);
-            if (!_allow) {
-                conn->disconnect_from(_ip);
-            }
+        for (auto const& [app_name, conn] : connections_) {
+            its_connections.push_back(conn);
         }
-        for (auto [ep, fd] : endpoint_udp_to_fd_) {
+        for (auto const& [ep, fd] : endpoint_udp_to_fd_) {
             if (ep.address() == _ip) {
                 if (auto it = fd_to_handle_.find(fd); it != fd_to_handle_.end()) {
                     if (auto handle = it->second.lock(); handle) {
-                        auto udp_handle = std::dynamic_pointer_cast<fake_udp_socket_handle>(handle);
-                        if (udp_handle) {
-                            udp_handle->set_block_communication(!_allow);
-                        }
+                        its_handles.push_back(std::move(handle));
                     }
                 }
             }
+        }
+    }
+    for (auto const& conn : its_connections) {
+        conn->block_reconnect_to_ip(_ip, !_allow);
+        if (!_allow) {
+            conn->disconnect_from(_ip);
+        }
+    }
+    for (auto const& handle : its_handles) {
+        if (auto udp_handle = std::dynamic_pointer_cast<fake_udp_socket_handle>(handle); udp_handle) {
+            udp_handle->set_block_communication(!_allow);
         }
     }
 }

@@ -11,7 +11,6 @@
 #include "helpers/ecu_setup.hpp"
 #include "helpers/service_state.hpp"
 
-#include "common/iteration_log_capture.hpp"
 #include "sample_interfaces.hpp"
 
 #include <vsomeip/vsomeip.hpp>
@@ -48,57 +47,45 @@ struct interface_manipulation_recreate : public base_fake_socket_fixture {
  * ECUs do not collide with the previous iteration's retained connection state.
  */
 TEST_F(interface_manipulation_recreate, no_spurious_availability_when_recreated_from_scratch) {
-    common::iteration_log_capture log_capture;
-
     for (size_t i = 0; i < 301; ++i) {
-        // Discard the previous iteration's captured output, so only this iteration's trace is dumped on failure.
-        log_capture.begin_iteration();
-        try {
-            // fresh per-iteration socket_manager so the re-created ECUs start from a clean slate
-            reset_socket_manager();
+        // fresh per-iteration socket_manager so the re-created ECUs start from a clean slate
+        reset_socket_manager();
 
-            ecu_config ecu_one_cfg{boardnet::ecu_one_config};
-            ecu_config ecu_two_cfg{boardnet::ecu_two_config};
-            ecu_setup ecu_one{"ecu_one", ecu_one_cfg.add_interface({interface_}), *socket_manager_};
-            ecu_setup ecu_two{"ecu_two", ecu_two_cfg, *socket_manager_};
+        ecu_config ecu_one_cfg{boardnet::ecu_one_config};
+        ecu_config ecu_two_cfg{boardnet::ecu_two_config};
+        ecu_setup ecu_one{"ecu_one", ecu_one_cfg.add_interface({interface_}), *socket_manager_};
+        ecu_setup ecu_two{"ecu_two", ecu_two_cfg, *socket_manager_};
 
-            ecu_one.prepare();
-            ecu_two.prepare();
+        ecu_one.prepare();
+        ecu_two.prepare();
 
-            ecu_one.start_router();
-            ecu_two.start_router();
+        ecu_one.start_router();
+        ecu_two.start_router();
 
-            auto* router_one = ecu_one.router_;
-            auto* router_two = ecu_two.router_;
+        auto* router_one = ecu_one.router_;
+        auto* router_two = ecu_two.router_;
 
-            // offer/subscribe and wait for the freshly established subscription to become available
-            router_one->offer(interface_);
-            router_two->subscribe(interface_);
+        // offer/subscribe and wait for the freshly established subscription to become available
+        router_one->offer(interface_);
+        router_two->subscribe(interface_);
 
-            ASSERT_TRUE(router_two->subscription_record_.wait_for_any(
-                    event_subscription::successfully_subscribed_to({interface_.instance_, interface_.events_[0]})))
-                    << "subscription did not succeed on iteration " << i;
-            ASSERT_TRUE(router_two->availability_record_.wait_for_last(service_availability::available(interface_.instance_)))
-                    << "service did not become available on iteration " << i;
+        ASSERT_TRUE(router_two->subscription_record_.wait_for_any(
+                event_subscription::successfully_subscribed_to({interface_.instance_, interface_.events_[0]})))
+                << "subscription did not succeed on iteration " << i;
+        ASSERT_TRUE(router_two->availability_record_.wait_for_last(service_availability::available(interface_.instance_)))
+                << "service did not become available on iteration " << i;
 
-            // drop the freshly established link, while the provider may still be repeating its OFFER
-            ASSERT_TRUE(ecu_one.set_routing(fake_netlink_connector::state_e::DOWN));
-            ASSERT_TRUE(ecu_two.set_routing(fake_netlink_connector::state_e::DOWN));
+        // drop the freshly established link, while the provider may still be repeating its OFFER
+        ASSERT_TRUE(ecu_one.set_routing(fake_netlink_connector::state_e::DOWN));
+        ASSERT_TRUE(ecu_two.set_routing(fake_netlink_connector::state_e::DOWN));
 
-            router_two->availability_record_.clear();
-            EXPECT_FALSE(router_two->availability_record_.wait_for_any(service_availability::available(interface_.instance_),
-                                                                       std::chrono::milliseconds(100)))
-                    << "Spurious availability after link drop on iteration " << i;
+        router_two->availability_record_.clear();
+        EXPECT_FALSE(router_two->availability_record_.wait_for_any(service_availability::available(interface_.instance_),
+                                                                   std::chrono::milliseconds(100)))
+                << "Spurious availability after link drop on iteration " << i;
 
-            // ecu_one/ecu_two are torn down at scope exit (apps stopped + joined) before the next
-            // iteration's reset_socket_manager(), so the next iteration starts entirely from scratch
-        } catch (...) {
-            // throw_on_failure is enabled, so a failed ASSERT/EXPECT lands here: emit just this
-            // iteration's captured trace, then let gtest handle the failure.
-            log_capture.dump();
-            throw;
-        }
+        // ecu_one/ecu_two are torn down at scope exit (apps stopped + joined) before the next
+        // iteration's reset_socket_manager(), so the next iteration starts entirely from scratch
     }
-    log_capture.dump();
 }
 }
