@@ -64,6 +64,52 @@ namespace vsomeip_v3 {
 
 #define VSOMEIP_LOG_PREFIX "rmi"
 
+namespace {
+
+// e.g., "160.48.199.99:30490 [multicast], len 128"
+struct remote_fmt {
+    const boost::asio::ip::address& address_;
+    port_t port_;
+    bool is_multicast_;
+    length_t length_;
+};
+
+std::ostream& operator<<(std::ostream& _os, const remote_fmt& _v) {
+    return _os << _v.address_ << ":" << _v.port_ << (_v.is_multicast_ ? " [multicast]" : "") << ", len " << _v.length_;
+}
+
+// e.g., "160.48.199.99:30490 [multicast], len 128, [1020.8001:6101.0001]"
+// requires remote_.length_ >= VSOMEIP_FULL_HEADER_SIZE
+struct message_fmt {
+    const byte_t* data_;
+    remote_fmt remote_;
+};
+
+std::ostream& operator<<(std::ostream& _os, const message_fmt& _v) {
+    return _os << _v.remote_ << ", [" << hex4(bithelper::read_uint16_be(&_v.data_[VSOMEIP_SERVICE_POS_MIN])) << "."
+               << hex4(bithelper::read_uint16_be(&_v.data_[VSOMEIP_METHOD_POS_MIN])) << ":"
+               << hex4(bithelper::read_uint16_be(&_v.data_[VSOMEIP_CLIENT_POS_MIN])) << "."
+               << hex4(bithelper::read_uint16_be(&_v.data_[VSOMEIP_SESSION_POS_MIN])) << "]";
+}
+
+// message_fmt plus the SOME/IP header and the start of the payload
+struct malformed_fmt {
+    message_fmt message_;
+};
+
+std::ostream& operator<<(std::ostream& _os, const malformed_fmt& _v) {
+    constexpr length_t max_logged_payload = 16;
+    const length_t its_length = std::min<length_t>(_v.message_.remote_.length_, VSOMEIP_FULL_HEADER_SIZE + max_logged_payload);
+    _os << _v.message_ << ", data ";
+    for (byte_t b : std::span<const byte_t>(_v.message_.data_, its_length)) {
+        const auto pair = hex_chars(b);
+        _os.write(pair.data(), pair.size());
+    }
+    return _os;
+}
+
+} // namespace
+
 routing_manager_impl::routing_manager_impl(routing_manager_host* _host, std::shared_ptr<trace::connector_impl> _trace_connector) :
     host_(_host), io_(host_->get_io()), configuration_(host_->get_configuration()), env_([] {
         char h[1024];
@@ -1086,13 +1132,12 @@ bool routing_manager_impl::stop_offer_service_remotely(service_t _service, insta
 void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boardnet_endpoint* _receiver,
                                       const boost::asio::ip::address& _remote_address, port_t _remote_port, bool _is_multicast) {
 
-    auto remote_str = [&_length, &_remote_address, &_remote_port, &_is_multicast]() {
-        // e.g., "160.48.199.99:30490 [multicast], len 128"
-        // only for errors
-        std::stringstream s;
-        s << _remote_address.to_string() << ":" << _remote_port << (_is_multicast ? " [multicast]" : "") << ", len " << _length;
-        return s.str();
+    // only for errors
+    auto remote_str = [&_remote_address, _remote_port, _is_multicast, _length]() {
+        return remote_fmt{_remote_address, _remote_port, _is_multicast, _length};
     };
+    auto message_str = [_data, &remote_str]() { return message_fmt{_data, remote_str()}; };
+    auto malformed_str = [&message_str]() { return malformed_fmt{message_str()}; };
 
     // message is at least 16-bytes, see also PRS_SOMEIP_00910
     if (_length < VSOMEIP_FULL_HEADER_SIZE) {
@@ -1104,17 +1149,7 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
     const service_t its_service = bithelper::read_uint16_be(&_data[VSOMEIP_SERVICE_POS_MIN]);
     const method_t its_method = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
     const client_t its_client = bithelper::read_uint16_be(&_data[VSOMEIP_CLIENT_POS_MIN]);
-    const session_t its_session = bithelper::read_uint16_be(&_data[VSOMEIP_SESSION_POS_MIN]);
     const major_version_t its_major = _data[VSOMEIP_INTERFACE_VERSION_POS];
-
-    auto message_str = [&remote_str, &its_service, &its_method, &its_client, &its_session]() {
-        // e.g., "160.48.199.99:30490 [multicast], len 128, [1020.8001:6101.0001]"
-        // also only for errors
-        std::stringstream s;
-        s << remote_str() << ", [" << hex4(its_service) << "." << hex4(its_method) << ":" << hex4(its_client) << "." << hex4(its_session)
-          << "]";
-        return s.str();
-    };
 
     // refer to error workflow in PRS_SOMEIP_00195
     // (although note that it is *NOT* strictly followed!)
@@ -1122,7 +1157,7 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
     // ignore messages with invalid message type
     if (!utility::is_valid_message_type(its_message_type)) {
         VSOMEIP_ERROR_P << "Dropped message with invalid message type 0x" << hex2(static_cast<uint8_t>(its_message_type)) << " from "
-                        << message_str();
+                        << malformed_str();
         return;
     }
     // ignore messages with.. unknown remote address? how is this even possible?!
@@ -1167,7 +1202,7 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
             its_instance = ep_mgr_impl_->find_instance(its_service, its_major, _receiver);
         }
 
-        return_code_e return_code = check_error(_data, _length, its_instance);
+        return_code_e return_code = check_error(_data, _length, its_instance, _remote_address, _remote_port, _is_multicast);
         if (return_code != return_code_e::E_OK && return_code != return_code_e::E_NOT_OK) {
             // PRS_SOMEIP_00171/PRS_SOMEIP_00189, no error reply for fire-and-forget
             if (!utility::is_request_no_return(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
@@ -2386,9 +2421,14 @@ void routing_manager_impl::on_nack_inbound_subscribe(client_t _client, service_t
     }
 }
 
-return_code_e routing_manager_impl::check_error(const byte_t* _data, length_t /*_size*/, instance_t _instance) const {
+return_code_e routing_manager_impl::check_error(const byte_t* _data, length_t _size, instance_t _instance,
+                                                const boost::asio::ip::address& _remote_address, port_t _remote_port,
+                                                bool _is_multicast) const {
 
     // caller guarantees _size >= VSOMEIP_FULL_HEADER_SIZE
+    auto context = [_data, _size, &_remote_address, _remote_port, _is_multicast]() {
+        return malformed_fmt{message_fmt{_data, remote_fmt{_remote_address, _remote_port, _is_multicast, _size}}};
+    };
 
     if (utility::is_request(_data[VSOMEIP_MESSAGE_TYPE_POS]) || utility::is_request_no_return(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
         service_t its_service = bithelper::read_uint16_be(&_data[VSOMEIP_SERVICE_POS_MIN]);
@@ -2396,27 +2436,27 @@ return_code_e routing_manager_impl::check_error(const byte_t* _data, length_t /*
 
         uint8_t its_protocol_version = _data[VSOMEIP_PROTOCOL_VERSION_POS];
         if (its_protocol_version != VSOMEIP_PROTOCOL_VERSION) {
-            VSOMEIP_WARNING_P << "Received a message with unsupported protocol version 0x" << hex2(its_protocol_version)
-                              << " for service 0x" << hex4(its_service);
+            VSOMEIP_ERROR_P << "Received a message with unsupported protocol version 0x" << hex2(its_protocol_version) << " for service 0x"
+                            << hex4(its_service) << " from " << context();
             return return_code_e::E_WRONG_PROTOCOL_VERSION;
         }
         if (_instance == ANY_INSTANCE) {
             // ANY_INSTANCE implies the endpoint_manager_impl can not find the corresponding service + endpoint + major version
             // ensure it is not the major version only that has a problem:
             if (!ep_mgr_impl_->is_service_known(its_service)) {
-                VSOMEIP_WARNING_P << "Receiving endpoint is not configured for service 0x" << hex4(its_service);
+                VSOMEIP_WARNING_P << "Receiving endpoint is not configured for service 0x" << hex4(its_service) << " from " << context();
                 return return_code_e::E_UNKNOWN_SERVICE;
             } else {
                 // it is the major version!
                 VSOMEIP_WARNING_P << "Received a message with unsupported interface version 0x" << hex2(its_version) << " for service 0x"
-                                  << hex4(its_service);
+                                  << hex4(its_service) << " from " << context();
                 return return_code_e::E_WRONG_INTERFACE_VERSION;
             }
         }
 
         if (its_version == ANY_MAJOR) {
             VSOMEIP_ERROR_P << "Received a message with unsupported interface version 0x" << hex2(its_version) << " for service 0x"
-                            << hex4(its_service);
+                            << hex4(its_service) << " from " << context();
             return return_code_e::E_WRONG_INTERFACE_VERSION;
         }
         // Check interface version of service/instance/version. Looked up by the request's own major
@@ -2427,15 +2467,15 @@ return_code_e routing_manager_impl::check_error(const byte_t* _data, length_t /*
         if (auto its_info = find_service(its_service, _instance, its_version); !its_info) {
             if (find_service(its_service, _instance, ANY_MAJOR)) {
                 VSOMEIP_WARNING_P << "Received a message with unsupported interface version 0x" << hex2(its_version) << " for service 0x"
-                                  << hex4(its_service);
+                                  << hex4(its_service) << " from " << context();
                 return return_code_e::E_WRONG_INTERFACE_VERSION;
             }
         }
         uint8_t its_return_code = _data[VSOMEIP_RETURN_CODE_POS];
         if (its_return_code != static_cast<byte_t>(return_code_e::E_OK)) {
             // Request calls must to have return code E_OK set!
-            VSOMEIP_WARNING_P << "Received a message with unsupported return code 0x" << hex2(its_return_code) << " set for service 0x"
-                              << hex4(its_service);
+            VSOMEIP_ERROR_P << "Received a message with unsupported return code 0x" << hex2(its_return_code) << " set for service 0x"
+                            << hex4(its_service) << " from " << context();
             return return_code_e::E_NOT_OK;
         }
     }
@@ -2480,11 +2520,6 @@ void routing_manager_impl::send_error(return_code_e _return_code, const byte_t* 
                         ep_mgr_impl_->find_server_endpoint(its_endpoint_def->get_remote_port(), its_endpoint_def->is_reliable());
                 if (its_endpoint) {
                     its_endpoint->send_error(its_endpoint_def, its_serializer->get_data(), its_serializer->get_size());
-                    trace::header its_header;
-                    if (its_header.prepare(its_endpoint, true, _instance,
-                                           its_endpoint->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                        tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-                    }
                 }
             }
             its_serializer->reset();

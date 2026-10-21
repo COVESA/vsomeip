@@ -328,7 +328,8 @@ private:
 
     void clear_targets_and_pending_sub_from_eventgroups(service_t _service, instance_t _instance, major_version_t _major);
 
-    return_code_e check_error(const byte_t* _data, length_t _size, instance_t _instance) const;
+    return_code_e check_error(const byte_t* _data, length_t _size, instance_t _instance, const boost::asio::ip::address& _remote_address,
+                              port_t _remote_port, bool _is_multicast) const;
 
     void version_log_timer_cbk(boost::system::error_code const& _error);
 
