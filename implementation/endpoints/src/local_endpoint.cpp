@@ -665,11 +665,12 @@ bool local_endpoint::is_allowed() {
     };
     auto config = configuration_.lock();
     if (!config) {
+        VSOMEIP_WARNING_P << "Configuration unavailable, rejecting " << status_unlock();
         return end();
     }
     auto routing = routing_host_.lock();
     if (!routing) {
-        VSOMEIP_ERROR_P << "is_allowed: routing host unavailable, rejecting client 0x" << hex4(peer_data_.id_) << status_unlock();
+        VSOMEIP_ERROR_P << "Routing host unavailable, rejecting " << status_unlock();
         return end();
     }
     auto its_pm = routing->get_policy_manager();

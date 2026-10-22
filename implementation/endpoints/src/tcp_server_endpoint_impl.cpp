@@ -590,7 +590,7 @@ bool tcp_server_endpoint_impl::connection::send_queued(const target_data_iterato
 
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << instance_name_ << "Couldn't lock server_";
+        VSOMEIP_WARNING_P << instance_name_ << "Server endpoint gone, dropping queued message to " << get_address_port_remote();
         return false;
     }
     message_buffer_ptr_t its_buffer = _it->second.queue_.front().first;
@@ -645,7 +645,7 @@ void tcp_server_endpoint_impl::connection::receive_cbk(boost::system::error_code
     }
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << "Couldn't lock server";
+        VSOMEIP_WARNING_P << instance_name_ << "Server endpoint gone, ignoring data from " << get_address_port_remote();
         return;
     }
 
@@ -947,7 +947,7 @@ size_t tcp_server_endpoint_impl::connection::write_completion_condition(const bo
 void tcp_server_endpoint_impl::connection::stop_and_remove_connection() {
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << instance_name_ << "Couldn't lock server_";
+        VSOMEIP_WARNING_P << instance_name_ << "Couldn't lock server_";
         return;
     }
     {
