@@ -30,7 +30,6 @@
 #include "event.hpp"
 #include "types.hpp"
 #include "event_dispatcher.hpp"
-#include "local_offering_table.hpp"
 #include "serviceinfo.hpp"
 
 #include "../../endpoints/include/abstract_netlink_connector.hpp"
@@ -290,8 +289,6 @@ public:
                                   eventgroup_t _eventgroup, event_t _event) const;
 
 private:
-    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major,
-                                 std::scoped_lock<std::mutex> const& _service_state_lock);
     // Assumes mutex_ is already held by the caller, passed via `_lock`
     void set_routing_state_internal(std::unique_lock<std::mutex>& _lock, routing_state_internal_e _routing_state);
 
@@ -483,9 +480,6 @@ private:
 
     // TODO: use _mutex instead
     std::atomic<routing_state_internal_e> routing_state_;
-
-    mutable std::mutex services_state_mutex_;
-    local_offering_table local_services_table_;
 
     std::mutex remote_subscription_state_mutex_;
     std::map<std::tuple<service_t, instance_t, major_version_t, eventgroup_t, client_t>, subscription_state_e> remote_subscription_state_;

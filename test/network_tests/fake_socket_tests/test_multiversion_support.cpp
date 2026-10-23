@@ -433,6 +433,30 @@ TEST_F(test_multiversion_support_single_ecu, when_v1_and_v2_are_reofferd_both_in
     EXPECT_TRUE(gate_v2->wait_for_blocked());
 }
 
+TEST_F(test_multiversion_support_single_ecu, request_to_each_major_is_routed_to_the_matching_local_provider) {
+    start_apps();
+
+    vsomeip::method_t const method{0x1111};
+    request const request_v1{interface_v1_.instance_, method, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    request const request_v2{interface_v2_.instance_, method, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    std::vector<unsigned char> const payload_v1{0x11};
+    std::vector<unsigned char> const payload_v2{0x22};
+    server_v1_->answer_request(request_v1, [payload_v1] { return payload_v1; });
+    server_v2_->answer_request(request_v2, [payload_v2] { return payload_v2; });
+
+    server_v1_->offer(interface_v1_.instance_);
+    server_v2_->offer(interface_v2_.instance_);
+    client_v1_->request_service(interface_v1_.instance_);
+    client_v2_->request_service(interface_v2_.instance_);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
+    ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
+
+    client_v1_->send_request(request_v1);
+    client_v2_->send_request(request_v2);
+    EXPECT_TRUE(client_v1_->wait_for_messages({payload_v1}));
+    EXPECT_TRUE(client_v2_->wait_for_messages({payload_v2}));
+}
+
 /**
  * Three-ECU topology isolating the *consuming* ECU's ability to independently track two
  * remote offers of the same (service, instance) discovered from two different hosts:
@@ -3261,5 +3285,61 @@ TEST_F(test_multiversion_any_major_requester, unregistered_event_is_cached_for_a
     EXPECT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_),
                                                       common::scaled_timeout(std::chrono::milliseconds(250))))
             << client_->message_record_;
+}
+
+/// Major 0 (DEFAULT_MAJOR) offered remotely, major 1 of the same instance offered locally.
+struct test_multiversion_default_major_routing : public multiversion_fixture {
+    void start_apps() {
+        start({{remote_ecu_, {provider_v0_name_}}, {local_ecu_, {provider_v1_name_, client_v1_name_, client_v0_name_}}});
+
+        provider_v0_ = get(remote_ecu_, provider_v0_name_);
+        provider_v1_ = get(local_ecu_, provider_v1_name_);
+        client_v1_ = get(local_ecu_, client_v1_name_);
+        client_v0_ = get(local_ecu_, client_v0_name_);
+
+        await_registered({provider_v0_, provider_v1_, client_v1_, client_v0_});
+    }
+
+    std::string const provider_v0_name_{"provider_v0"};
+    std::string const provider_v1_name_{"provider_v1"};
+    std::string const client_v1_name_{"client_v1"};
+    std::string const client_v0_name_{"client_v0"};
+
+    interface interface_v0_{si(0x0), {}, {event_spec{0x8000, {0x8000}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_v1_{si(0x1), {}, {event_spec{0x8001, {0x8001}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+
+    vsomeip::method_t const method_{0x1111};
+    request request_v0_{interface_v0_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    request request_v1_{interface_v1_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false, {}};
+
+    ecu_setup remote_ecu_{"remote_v0", ecu_config{boardnet::ecu_one_config}.add_interface({interface_v0_}), *socket_manager_};
+    ecu_setup local_ecu_{"local_v1", ecu_config{boardnet::ecu_two_config}.add_interface({interface_v1_}), *socket_manager_};
+
+    app* provider_v0_;
+    app* provider_v1_;
+    app* client_v1_;
+    app* client_v0_;
+};
+
+/// DEFAULT_MAJOR in a request header is a concrete major: it must reach the remote v0 provider,
+/// not the local v1 one.
+TEST_F(test_multiversion_default_major_routing, request_for_major_0_reaches_the_remote_provider_despite_local_v1) {
+    start_apps();
+
+    std::vector<unsigned char> const payload_v0{0x00};
+    std::vector<unsigned char> const payload_v1{0x01};
+    provider_v0_->answer_request(request_v0_, [payload_v0] { return payload_v0; });
+    provider_v1_->answer_request(request_v1_, [payload_v1] { return payload_v1; });
+
+    provider_v0_->offer(interface_v0_.instance_);
+    provider_v1_->offer(interface_v1_.instance_);
+
+    client_v1_->request_service(interface_v1_.instance_);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
+    client_v0_->request_service(interface_v0_.instance_);
+    ASSERT_TRUE(client_v0_->availability_record_.wait_for_last(service_availability::available(interface_v0_.instance_)));
+
+    client_v0_->send_request(request_v0_);
+    EXPECT_TRUE(client_v0_->wait_for_messages({payload_v0}));
 }
 }

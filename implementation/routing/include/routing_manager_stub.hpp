@@ -122,6 +122,12 @@ public:
     bool check_local_offer_conflict(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                     minor_version_t _minor);
 
+    /// Offering client of the service, VSOMEIP_ROUTING_CLIENT if it is offered remotely or not at all.
+    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;
+
+    /// True if the service is offered by a local client (remote offers do not count).
+    bool is_locally_available(service_t _service, instance_t _instance, major_version_t _major) const;
+
     bool handle_service_rerequest(client_t _client, service_t _service, instance_t _instance, major_version_t _major);
 
     void remove_pending_requests(pending_request_removal_type_e _removal_type, client_t _client, service_t _service = ANY_SERVICE,

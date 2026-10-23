@@ -280,6 +280,18 @@ TEST_F(local_offering_table_test, for_each_available_concrete_instance_stops_whe
 }
 
 // ---------------------------------------------------------------------------
+// find_client(): a concrete major, DEFAULT_MAJOR included, matches exactly
+// ---------------------------------------------------------------------------
+TEST_F(local_offering_table_test, find_client_default_major_is_not_a_wildcard) {
+    table_.add(0x1111, 0x1, DEFAULT_MAJOR, 0x0, VSOMEIP_ROUTING_CLIENT);
+    table_.add(0x1111, 0x1, 0x1, 0x0, 0x10);
+
+    EXPECT_TRUE(table_.is_available(0x1111, 0x1, DEFAULT_MAJOR)); // wildcard semantics of is_available
+    EXPECT_EQ(table_.find_client(0x1111, 0x1, DEFAULT_MAJOR), VSOMEIP_ROUTING_CLIENT);
+    EXPECT_EQ(table_.find_client(0x1111, 0x1, 0x1), 0x10);
+}
+
+// ---------------------------------------------------------------------------
 // remove_all_for_client()
 // ---------------------------------------------------------------------------
 TEST_F(local_offering_table_test, remove_all_for_client_removes_and_returns_sorted) {

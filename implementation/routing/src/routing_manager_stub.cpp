@@ -204,6 +204,16 @@ client_t routing_manager_stub::find_local_provider(service_t _service, instance_
     return offered_services_.find_client(_service, _instance, _major);
 }
 
+client_t routing_manager_stub::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const {
+    std::scoped_lock const guard{offerings_mutex_};
+    return find_local_provider(_service, _instance, _major, guard);
+}
+
+bool routing_manager_stub::is_locally_available(service_t _service, instance_t _instance, major_version_t _major) const {
+    std::scoped_lock const guard{offerings_mutex_};
+    return find_local_provider(_service, _instance, _major, guard) != VSOMEIP_ROUTING_CLIENT;
+}
+
 bool routing_manager_stub::handle_service_rerequest(client_t _client, service_t _service, instance_t _instance, major_version_t _major) {
 
     bool already_pinged = false;
@@ -215,8 +225,8 @@ bool routing_manager_stub::handle_service_rerequest(client_t _client, service_t 
         std::scoped_lock its_requests_lock{requests_mutex_};
         offering_client = find_local_provider(_service, _instance, _major, its_lock);
 
-        // Service is not being offered -> process the request anyway
-        if (offering_client == VSOMEIP_CLIENT_UNSET) {
+        // Service is not being offered locally -> process the request anyway
+        if (offering_client == VSOMEIP_ROUTING_CLIENT) {
             return true;
         }
 

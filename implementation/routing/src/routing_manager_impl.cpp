@@ -159,13 +159,7 @@ std::string routing_manager_impl::get_client_info(client_t _client) const {
 }
 
 client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) {
-    std::scoped_lock its_lock(services_state_mutex_);
-    return find_local_provider(_service, _instance, _major, its_lock);
-}
-
-client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major,
-                                                   [[maybe_unused]] std::scoped_lock<std::mutex> const& _service_state_lock) {
-    return local_services_table_.find_client(_service, _instance, _major);
+    return stub_->find_local_provider(_service, _instance, _major);
 }
 
 void routing_manager_impl::on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port) {
@@ -316,39 +310,33 @@ bool routing_manager_impl::offer_service(client_t _client, service_t _service, i
                                          minor_version_t _minor) {
     std::scoped_lock its_lock{mutex_};
 
-    // Note: Following needs to happen outside services_state_mutex_ to avoid lock-order inversion with concurrent REQUEST_SERVICE_ID
-    // processing when security is enabled:
     if (!stub_->check_local_offer_conflict(_client, _service, _instance, _major, _minor)) {
         VSOMEIP_INFO_P << "(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major) << "." << _minor
                        << "] (" << std::boolalpha << true << ")" << " not offering, returned from check_local_offer_conflict!";
         return false;
     }
-    {
-        std::scoped_lock its_lock_services_state{services_state_mutex_};
-        // check if the same service instance is already offered remotely
-        if (offer_service_base(_client, _service, _instance, _major, _minor)) {
-            local_services_table_.add(_service, _instance, _major, _minor, _client);
-        } else {
-            std::string its_remote{"unknown"};
-            if (auto its_remote_info = find_service(_service, _instance, _major); its_remote_info) {
-                boost::asio::ip::address its_address;
-                uint16_t its_port{0};
-                if (auto its_tcp = std::dynamic_pointer_cast<tcp_client_endpoint_impl>(its_remote_info->get_endpoint(true));
-                    its_tcp && its_tcp->get_remote_address(its_address)) {
-                    its_port = its_tcp->get_remote_port();
-                } else if (auto its_udp = std::dynamic_pointer_cast<udp_client_endpoint_impl>(its_remote_info->get_endpoint(false));
-                           its_udp && its_udp->get_remote_address(its_address)) {
-                    its_port = its_udp->get_remote_port();
-                }
-                if (!its_address.is_unspecified()) {
-                    its_remote = its_address.to_string() + ":" + std::to_string(its_port);
-                }
+    // check if the same service instance is already offered remotely
+    // the local offer is registered in the stub's offering table by stub_->on_offer_service() below
+    if (!offer_service_base(_client, _service, _instance, _major, _minor)) {
+        std::string its_remote{"unknown"};
+        if (auto its_remote_info = find_service(_service, _instance, _major); its_remote_info) {
+            boost::asio::ip::address its_address;
+            uint16_t its_port{0};
+            if (auto its_tcp = std::dynamic_pointer_cast<tcp_client_endpoint_impl>(its_remote_info->get_endpoint(true));
+                its_tcp && its_tcp->get_remote_address(its_address)) {
+                its_port = its_tcp->get_remote_port();
+            } else if (auto its_udp = std::dynamic_pointer_cast<udp_client_endpoint_impl>(its_remote_info->get_endpoint(false));
+                       its_udp && its_udp->get_remote_address(its_address)) {
+                its_port = its_udp->get_remote_port();
             }
-            VSOMEIP_ERROR_P << "Rejecting service registration. Application " << get_client_info(_client) << " is trying to offer ["
-                            << hex4(_service) << "." << hex4(_instance) << "." << static_cast<uint32_t>(_major) << "." << _minor
-                            << "] already offered remotely by " << its_remote;
-            return false;
+            if (!its_address.is_unspecified()) {
+                its_remote = its_address.to_string() + ":" + std::to_string(its_port);
+            }
         }
+        VSOMEIP_ERROR_P << "Rejecting service registration. Application " << get_client_info(_client) << " is trying to offer ["
+                        << hex4(_service) << "." << hex4(_instance) << "." << static_cast<uint32_t>(_major) << "." << _minor
+                        << "] already offered remotely by " << its_remote;
+        return false;
     }
 
     if (configuration_->is_offered_remote(_service, _instance)) {
@@ -692,10 +680,7 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
 
     std::shared_ptr<local_endpoint> its_local_target;
     if (is_request) {
-        {
-            std::scoped_lock service_state_lock(services_state_mutex_);
-            its_target_client = find_local_provider(its_service, _instance, its_major, service_state_lock);
-        }
+        its_target_client = find_local_provider(its_service, _instance, its_major);
         its_local_target = find_routing_endpoint(its_target_client);
     } else if (!is_notification) {
         its_local_target = find_routing_endpoint(its_client);
@@ -1329,23 +1314,6 @@ void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, serv
 
     VSOMEIP_INFO << "ON_STOP_OFFER_SERVICE(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":"
                  << static_cast<int>(_major) << "." << _minor << "]";
-    {
-        std::scoped_lock its_lock{services_state_mutex_};
-        if (auto entry = local_services_table_.find_entry(_service, _instance, _major); entry) {
-            auto [stored_service, stored_instance, stored_major, stored_minor, stored_client] = *entry;
-            if (stored_major != _major || stored_minor != _minor || stored_client != _client) {
-                VSOMEIP_WARNING_P << "Trying to delete service not matching exactly the one offered previously: [" << hex4(_service) << "."
-                                  << hex4(_instance) << "." << static_cast<uint32_t>(_major) << "." << _minor
-                                  << "] by application: " << hex4(_client) << ". Stored: [" << hex4(_service) << "." << hex4(_instance)
-                                  << "." << static_cast<uint32_t>(stored_major) << "." << stored_minor
-                                  << "] by application: " << hex4(stored_client);
-            }
-            if (stored_client == _client) {
-                local_services_table_.remove(_service, _instance, _major);
-            }
-        }
-    }
-
     stop_offer_service_base(_client, _service, _instance, _major, _minor);
 
     /**
@@ -1696,12 +1664,6 @@ void routing_manager_impl::remove_local(client_t _client) {
         }
         on_outbound_unsubscribe(_client, service, instance, major, eventgroup, ANY_EVENT);
     }
-    {
-        std::scoped_lock its_lock(services_state_mutex_);
-        // Finally remove all services that are implemented by the client.
-        auto removed = local_services_table_.remove_all_for_client(_client);
-    }
-
     for (const auto& s : get_requested_services(_client)) {
         release_service(_client, s);
     }
@@ -2809,8 +2771,7 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
                 bool has_reliable(info->get_endpoint(true) != nullptr);
                 bool has_unreliable(info->get_endpoint(false) != nullptr);
                 if (has_reliable || has_unreliable) {
-                    std::scoped_lock service_state_lock{services_state_mutex_};
-                    const client_t its_client(find_local_provider(service, instance, major, service_state_lock));
+                    const client_t its_client(find_local_provider(service, instance, major));
                     VSOMEIP_WARNING_P << "Service " << hex4(service) << "." << hex4(instance) << "." << static_cast<int>(major)
                                       << " still offered by " << hex4(its_client);
                 }
@@ -3041,8 +3002,7 @@ bool routing_manager_impl::is_external_routing_ready() const {
 }
 
 bool routing_manager_impl::is_locally_available(service_t _service, instance_t _instance, major_version_t _major) const {
-    std::scoped_lock its_lock(services_state_mutex_);
-    return local_services_table_.is_available(_service, _instance, _major);
+    return stub_->is_locally_available(_service, _instance, _major);
 }
 
 void routing_manager_impl::add_requested_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
