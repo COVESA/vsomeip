@@ -80,7 +80,6 @@ public:
     void connect_cbk(boost::system::error_code const& _error);
     void wait_connect_cbk(boost::system::error_code const& _error);
     void wait_connecting_cbk(boost::system::error_code const& _error);
-    virtual void send_cbk(boost::system::error_code const& _error, size_t _bytes, const message_buffer_ptr_t& _sent_msg);
     void flush_cbk(boost::system::error_code const& _error);
 
 public:

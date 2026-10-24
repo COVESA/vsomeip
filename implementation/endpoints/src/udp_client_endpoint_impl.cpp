@@ -211,8 +211,7 @@ void udp_client_endpoint_impl::send_queued(std::pair<message_buffer_ptr_t, uint3
     }
     // Send
     socket_->async_send(boost::asio::buffer(*_entry.first),
-                        std::bind(&udp_client_endpoint_base_impl::send_cbk, shared_from_this(), std::placeholders::_1,
-                                  std::placeholders::_2, _entry.first));
+                        [this, self = shared_from_this(), buffer = _entry.first](auto ec, auto size) { send_cbk(ec, size, buffer); });
 }
 
 void udp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
