@@ -1265,6 +1265,12 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
 bool routing_manager_impl::on_message(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data, length_t _size,
                                       bool _reliable, client_t _bound_client, const vsomeip_sec_client_t* _sec_client,
                                       uint8_t _check_status, bool _is_from_remote) {
+
+    if (utility::is_notification(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
+        return deliver_notification(_service, _instance, _major, _data, _size, _reliable, _bound_client, _sec_client, _check_status,
+                                    _is_from_remote);
+    }
+
     client_t its_client;
 
     if (utility::is_request(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
@@ -1273,10 +1279,6 @@ bool routing_manager_impl::on_message(service_t _service, instance_t _instance, 
         its_client = bithelper::read_uint16_be(&_data[VSOMEIP_CLIENT_POS_MIN]);
     }
 
-    if (utility::is_notification(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
-        return deliver_notification(_service, _instance, _major, _data, _size, _reliable, _bound_client, _sec_client, _check_status,
-                                    _is_from_remote);
-    }
     return send(its_client, _data, _size, _instance, _reliable, _bound_client, _sec_client, _check_status, _is_from_remote,
                 false); // send to proxy
 }
