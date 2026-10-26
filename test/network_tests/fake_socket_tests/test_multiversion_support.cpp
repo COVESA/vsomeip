@@ -714,7 +714,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v1_provider_ecu
     client_v1_->availability_record_.clear();
     client_v2_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // note we are using ttl expiry here to ensure the path in which a STOP_OFFER had not been send out.
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::unavailable(interface_v1_.instance_),
@@ -746,7 +746,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v2_provider_ecu
     client_v1_->availability_record_.clear();
     client_v2_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -789,7 +789,7 @@ TEST_F(test_multiversion_support_aggregate_consumption,
     // before we get to probe it below.
     gate->block_at(someip_gate::sd_predicate{[](auto const&) { return true; }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::unavailable(interface_v1_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -836,7 +836,7 @@ TEST_F(test_multiversion_support_aggregate_consumption,
     // before we get to probe it below.
     gate->block_at(someip_gate::sd_predicate{[](auto const&) { return true; }});
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -1031,7 +1031,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v2_provider_ecu
         return seen_after->has_v1_ || seen_after->has_v2_;
     }});
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_TRUE(seen_after->has_v2_);
@@ -1082,7 +1082,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v1_provider_ecu
         return seen_after->has_v1_ || seen_after->has_v2_;
     }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_TRUE(seen_after->has_v1_);
@@ -1111,7 +1111,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_still_
         return false;
     }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     EXPECT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(5))))
             << "consumer never re-sent a FindService after v1's TTL expired -- the ANY_MAJOR-keyed request's "
@@ -2319,7 +2319,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_and_v2_are_offered_after
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2332,7 +2332,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_and_v2_are_offered_after
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
     EXPECT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
 }
@@ -2344,7 +2344,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_are_offered_after_routin
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2359,7 +2359,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_are_offered_after_routin
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
     EXPECT_FALSE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_),
                                                                 std::chrono::milliseconds(100)));
@@ -2372,7 +2372,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v2_are_offered_after_routin
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2387,7 +2387,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v2_are_offered_after_routin
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
     EXPECT_FALSE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_),
                                                                 std::chrono::milliseconds(100)));
@@ -2766,7 +2766,7 @@ TEST_F(test_multiversion_support_aggregate_events, a_failed_connect_to_one_major
     provider_v2_->send_event(field_v2_, payload_v2_);
     ASSERT_TRUE(client_v2_->message_record_.wait_for_any(notification(interface_v2_.instance_, payload_v2_)));
 
-    report_on_connect(provider_v1_ecu_.router_name_ + "_auxiliary_context_", {boost::asio::error::connection_refused});
+    report_on_connect(provider_v1_ecu_.router_name_ + "_auxiliary_context", {boost::asio::error::connection_refused});
     client_v1_->request_service(interface_v1_.instance_);
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
 

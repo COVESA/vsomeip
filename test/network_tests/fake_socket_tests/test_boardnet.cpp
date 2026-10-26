@@ -1395,39 +1395,17 @@ struct tcp_offers : public base_fake_socket_fixture {
     event_ids second_interface_tcp_offered_field{second_interface.instance_, second_interface.fields_[0]};
 };
 
-// Regression test for the auxiliary io_context pre-reservation bug.
-//
-// Root cause:
-//   ecu_setup::start_one() calls sm_.add(router_name_ + "_auxiliary_context_") immediately
-//   after the router is assigned, leaving a nullptr slot in the alphabetically-sorted
-//   std::map<std::string, io_context*> inside socket_manager.
-//   socket_manager::try_add() always picks the *first* nullptr entry it finds.
-//   If ECU two starts first, the map looks like:
-//
-//     "router_two"                    -> <ptr>   (assigned)
-//     "router_two_auxiliary_context_" -> nullptr (reserved — waiting for ECU two's aux context)
-//     "rrouter_one"                   -> nullptr (registered for ECU one's router)
-//
-//   When ECU one's router ("rrouter_one") creates its first socket, try_add() finds
-//   "router_two_auxiliary_context_" (nullptr) before "rrouter_one" (nullptr) because
-//   at position 1: 'o' (0x6f) < 'r' (0x72).  ECU one's io_context is mis-assigned to
-//   the auxiliary slot; await_assignment("rrouter_one") times out; ecu_one_.router_ = nullptr.
-//
-//   WHY "rrouter_one" AND NOT "router_one":
-//     "router_one" shares the prefix "router_" and then 'o' < 't', so it sorts BEFORE
-//     "router_two_auxiliary_context_" → unaffected by the bug.
-//     "rrouter_one" has 'r' at position 1 vs 'o' in "router_..." → sorts AFTER the slot
-//     → its io_context is stolen → bug is deterministically exposed.
+// Regression test: io_contexts are registered by name when created, so the start order of
+// the ECUs (and the alphabetical order of their names, "rrouter_one" vs "router_two") must
+// not influence which io_context belongs to which router.
 TEST_F(tcp_offers, auxiliary_context_slot_does_not_steal_router_io_context) {
-    // ECU two starts FIRST: router_two is assigned, then immediately pre-registers the
-    // "router_two_auxiliary_context_" nullptr slot.
+    // ECU two starts FIRST.
     ecu_two_.add_app(ecu_two_server_name_);
     ecu_two_.prepare();
     ecu_two_.start_apps();
     auto* ecu_two_server_ = ecu_two_.apps_[ecu_two_server_name_];
 
-    // ECU one starts SECOND: "rrouter_one"'s io_context arrives in try_add() and — with
-    // the bug — is stolen into "router_two_auxiliary_context_" instead.
+    // ECU one starts SECOND.
     ecu_one_.add_app(ecu_one_client_name_);
     ecu_one_.prepare();
     ecu_one_.start_apps();
@@ -1811,8 +1789,8 @@ TEST_F(interface_manipulation, pending_sd_offers_are_sent) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1859,8 +1837,8 @@ TEST_F(interface_manipulation, pending_sd_offers_are_sent) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -1896,7 +1874,7 @@ TEST_F(interface_manipulation, interface_down_offering_side) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1943,7 +1921,7 @@ TEST_F(interface_manipulation, interface_down_offering_side) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -1977,7 +1955,7 @@ TEST_F(interface_manipulation, interface_down_consuming_side) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -2024,7 +2002,7 @@ TEST_F(interface_manipulation, interface_down_consuming_side) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -2051,8 +2029,8 @@ TEST_F(interface_manipulation, routing_apps_offer_and_subscribe) {
     ecu_two_.prepare();
 
     // set network interface as down before offering
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -2069,8 +2047,8 @@ TEST_F(interface_manipulation, routing_apps_offer_and_subscribe) {
                                                                std::chrono::milliseconds(100)));
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -2110,8 +2088,8 @@ TEST_F(interface_manipulation, interface_down_after_successful_subscription) {
     router_two->availability_record_.clear();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // wait for the remote service to become unavailable to ensure related callbacks have been handled
     ASSERT_TRUE(router_two->availability_record_.wait_for_any(service_availability::unavailable(interface_.instance_)));
@@ -2124,8 +2102,8 @@ TEST_F(interface_manipulation, interface_down_after_successful_subscription) {
                                                                std::chrono::milliseconds(100)));
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -2174,8 +2152,8 @@ TEST_F(interface_manipulation, interface_down_internal_comm_still_up) {
     router_two->availability_record_.clear();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // wait for the remote service to become unavailable to ensure related callbacks have been handled
     ASSERT_TRUE(router_two->availability_record_.wait_for_any(service_availability::unavailable(interface_.instance_)));
@@ -2192,8 +2170,8 @@ TEST_F(interface_manipulation, interface_down_internal_comm_still_up) {
             << client->availability_record_.to_string();
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -2879,7 +2857,7 @@ TEST_F(test_boardnet, regression_test_to_avoid_udp_client_restart_loops) {
 
     consumer_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     // this request is not expected to reach the provider. Instead due to the settings above it is expected that the udp client endpoint
     // receives an error.
@@ -2912,7 +2890,7 @@ TEST_F(test_boardnet, udp_connection_refused_recv) {
     // paranoia check: The gate works and we see only a single offer -> nothing in the pipe right now
     ASSERT_TRUE(gate->wait_for_blocked(std::chrono::seconds(30)));
     // blocking multicast is not enough, also the unicast messages must be blocked
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     consumer_->availability_record_.clear();
 
@@ -2949,7 +2927,7 @@ TEST_F(test_boardnet, udp_connection_refused_send) {
     // paranoia check: The gate works and we see only a single offer -> nothing in the pipe right now
     ASSERT_TRUE(gate->wait_for_blocked(std::chrono::seconds(30)));
     // blocking multicast is not enough, also the unicast messages must be blocked
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     consumer_->availability_record_.clear();
 

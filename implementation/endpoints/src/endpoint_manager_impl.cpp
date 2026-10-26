@@ -6,6 +6,7 @@
 #include "../include/endpoint_manager_impl.hpp"
 
 #include "logger_ext.hpp"
+#include "../include/abstract_socket_factory.hpp"
 #include "../include/local_server.hpp"
 #include "../include/local_acceptor_uds_impl.hpp"
 #include "../include/local_acceptor_tcp_impl.hpp"
@@ -41,7 +42,8 @@ endpoint_manager_impl::endpoint_manager_impl(routing_manager_impl* const _rm, bo
                                              const std::shared_ptr<configuration>& _configuration) :
     io_(_io), configuration_(_configuration), router_(_rm), is_local_routing_(configuration_->is_local_routing()),
     is_uds_preferred_(configuration_->is_uds_preferred()),
-    auxiliary_context_(configuration_->get_io_thread_nice_level(router_->get_name())) { }
+    auxiliary_context_(abstract_socket_factory::get()->create_io_context(router_->get_name() + "_auxiliary_context"),
+                       configuration_->get_io_thread_nice_level(router_->get_name())) { }
 
 endpoint_manager_impl::~endpoint_manager_impl() { }
 

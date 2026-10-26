@@ -17,31 +17,28 @@ std::string connection_name(std::string const& _client, std::string const& _serv
 namespace vsomeip_v3::testing {
 socket_manager::~socket_manager() = default;
 
-void socket_manager::add(std::string const& app) {
-    auto const lock = std::scoped_lock(mtx_);
-    name_to_context_[app] = nullptr;
-}
-
-void socket_manager::clear_handler(std::string const& app) {
+void socket_manager::clear_handler(boost::asio::io_context* _io) {
     std::vector<std::shared_ptr<fake_socket_handle>> handle_to_clear;
     std::vector<std::shared_ptr<fake_tcp_acceptor_handle>> acceptor_handle_to_clear;
     {
         auto const lock = std::scoped_lock(mtx_);
-        if (auto const it = timers_.find(app); it != timers_.end()) {
+        if (auto const it = timers_.find(_io); it != timers_.end()) {
             it->second->cancel();
         }
-        timers_.erase(app);
+        timers_.erase(_io);
 
-        auto const it_context = name_to_context_.find(app);
-        if (it_context == name_to_context_.end()) {
+        auto const it_name = context_to_name_.find(_io);
+        if (it_name == context_to_name_.end()) {
             return;
         }
-        LOCAL_LOG << "clearing handler for io_context: " << it_context->second;
-        auto* io = it_context->second;
-        context_to_name_.erase(io);
-        name_to_context_.erase(app);
+        LOCAL_LOG << "clearing handler for io_context: " << _io;
+        if (auto const it_context = name_to_context_.find(it_name->second);
+            it_context != name_to_context_.end() && it_context->second == _io) {
+            name_to_context_.erase(it_context);
+        }
+        context_to_name_.erase(it_name);
 
-        auto const it_fds = context_to_fd_.find(io);
+        auto const it_fds = context_to_fd_.find(_io);
         if (it_fds == context_to_fd_.end()) {
             return;
         }
@@ -56,7 +53,7 @@ void socket_manager::clear_handler(std::string const& app) {
                 }
             }
         }
-        context_to_fd_.erase(io);
+        context_to_fd_.erase(_io);
     }
     for (auto& handle : handle_to_clear) {
         handle->clear_handler();
@@ -87,7 +84,7 @@ void socket_manager::add_socket(std::weak_ptr<fake_socket_handle> _state, boost:
         auto app_name = [&]() -> std::string {
             auto const lock = std::scoped_lock(mtx_);
             fd_to_handle_[fd] = _state;
-            try_add(_io, fd, "socket");
+            add_fd(_io, fd, "socket");
             if (auto const it_name = context_to_name_.find(_io); it_name != context_to_name_.end()) {
                 return it_name->second;
             }
@@ -104,7 +101,7 @@ void socket_manager::add_netlink_connector(std::weak_ptr<fake_netlink_connector>
             throw std::runtime_error("Exhausted fake file descriptors");
         }
         std::scoped_lock lck(mtx_);
-        try_add(_io, fd, "netconn");
+        add_fd(_io, fd, "netconn");
         context_to_netlink_conn_[_io] = _connector;
     }
 }
@@ -161,7 +158,7 @@ void socket_manager::add_acceptor(std::weak_ptr<fake_tcp_acceptor_handle> _state
         auto app_name = [&]() -> std::string {
             auto const lock = std::scoped_lock(mtx_);
             fd_to_acceptor_states_[fd] = _state;
-            try_add(_io, fd, "acceptor");
+            add_fd(_io, fd, "acceptor");
             if (auto const it_name = context_to_name_.find(_io); it_name != context_to_name_.end()) {
                 return it_name->second;
             }
@@ -180,47 +177,45 @@ void socket_manager::add_acceptor(std::weak_ptr<fake_tcp_acceptor_handle> _state
  * managed by themself.
  */
 struct io_stop_spy {
-    io_stop_spy(std::weak_ptr<socket_manager> _sm, std::string _app_name) : sm_(std::move(_sm)), app_name_(std::move(_app_name)) { }
+    io_stop_spy(std::weak_ptr<socket_manager> _sm, std::string _app_name, boost::asio::io_context* _io) :
+        sm_(std::move(_sm)), app_name_(std::move(_app_name)), io_(_io) { }
     io_stop_spy(io_stop_spy const&) = delete;
     io_stop_spy& operator=(io_stop_spy const&) = delete;
 
     ~io_stop_spy() {
         if (auto sm = sm_.lock(); sm) {
             LOCAL_LOG << "io_spy deleted, calling clear handler for: " << app_name_;
-            sm->clear_handler(app_name_);
+            sm->clear_handler(io_);
         }
     }
     std::weak_ptr<socket_manager> sm_;
     std::string app_name_;
+    boost::asio::io_context* io_;
 };
 
-void socket_manager::try_add(boost::asio::io_context* _io, fd_t _fd, char const* _type) {
-    context_to_fd_[_io].push_back(_fd);
-    if (auto const it = context_to_name_.find(_io); it == context_to_name_.end()) {
-        for (auto& pair : name_to_context_) {
-            if (!pair.second) {
-                LOCAL_LOG << "connected: \"" << pair.first << "\" with io: " << _io;
-                pair.second = _io;
-                assignment_cv_.notify_all();
-                context_to_name_[_io] = pair.first;
-                LOCAL_LOG << "added fake fd: " << _fd << " (" << _type << ") to client: " << pair.first;
+void socket_manager::register_io_context(std::string const& _name, boost::asio::io_context* _io) {
+    auto const lock = std::scoped_lock(mtx_);
+    LOCAL_LOG << "connected: \"" << _name << "\" with io: " << _io;
+    name_to_context_[_name] = _io;
+    context_to_name_[_io] = _name;
 
-                auto [it, _] = timers_.emplace(pair.first, std::make_unique<boost::asio::steady_timer>(*_io));
-                // ensure the timer does not really expire by waiting for the maximum time.
-                // This leads to a handler destruction in the clean-up of the io_context, which
-                // we need to know about to clean-up the handlers we stored in the fake_sockets,
-                // belonging to this very io_context
-                it->second->expires_at(boost::asio::steady_timer::time_point::max());
-                it->second->async_wait([spy = std::make_unique<io_stop_spy>(weak_from_this(), pair.first)](auto ec) {
-                    LOCAL_LOG << "[ERROR] io_spy timer expired. Reporting ec: " << ec.message() << " for app: " << spy->app_name_;
-                });
-                break; // Prevents assigning the io context to more than one application, relevant in case a tcp server boardnet endpoint is
-                       // created
-            }
-        }
-    } else {
-        LOCAL_LOG << "added fake fd: " << _fd << " (" << _type << ") to client: " << it->second << " with context: " << _io;
-    }
+    auto timer = std::make_unique<boost::asio::steady_timer>(*_io);
+    // ensure the timer does not really expire by waiting for the maximum time.
+    // This leads to a handler destruction in the clean-up of the io_context, which
+    // we need to know about to clean-up the handlers we stored in the fake_sockets,
+    // belonging to this very io_context
+    timer->expires_at(boost::asio::steady_timer::time_point::max());
+    timer->async_wait([spy = std::make_unique<io_stop_spy>(weak_from_this(), _name, _io)](auto ec) {
+        LOCAL_LOG << "[ERROR] io_spy timer expired. Reporting ec: " << ec.message() << " for app: " << spy->app_name_;
+    });
+    timers_[_io] = std::move(timer);
+}
+
+void socket_manager::add_fd(boost::asio::io_context* _io, fd_t _fd, char const* _type) {
+    context_to_fd_[_io].push_back(_fd);
+    auto const it = context_to_name_.find(_io);
+    LOCAL_LOG << "added fake fd: " << _fd << " (" << _type << ") to client: " << (it != context_to_name_.end() ? it->second : "<unnamed>")
+              << " with context: " << _io;
 }
 
 std::shared_ptr<app_connection> socket_manager::get_or_create_connection(std::string const& _client, std::string const& _server) {
@@ -470,14 +465,6 @@ void socket_manager::connect(boost::asio::ip::tcp::endpoint const& _ep, fake_tcp
     return connection->disconnect(_client_error, _server_error, _side_to_disconnect);
 }
 
-[[nodiscard]] bool socket_manager::await_assignment(std::string const& _app, std::chrono::milliseconds _timeout) {
-
-    auto lock = std::unique_lock(mtx_);
-    return assignment_cv_.wait_for(lock, _timeout, [&, this] {
-        auto const it = name_to_context_.find(_app);
-        return it != name_to_context_.end() && it->second != nullptr;
-    });
-}
 void socket_manager::fail_on_bind(std::string const& _app, bool fail) {
     auto lock = std::unique_lock(mtx_);
     if (fail) {

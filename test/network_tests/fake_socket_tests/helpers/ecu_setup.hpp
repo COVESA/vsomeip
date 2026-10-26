@@ -106,7 +106,7 @@ struct ecu_setup {
     [[nodiscard]] static boost::asio::ip::udp::endpoint sd_listen_endpoint() { return {boost::asio::ip::make_address("0.0.0.0"), 30490}; }
     [[nodiscard]] boost::asio::ip::address address() const;
 
-    [[nodiscard]] bool set_routing(fake_netlink_connector::state_e _state);
+    void set_routing(fake_netlink_connector::state_e _state);
 
     std::string router_name_;
 
@@ -119,17 +119,6 @@ private:
     std::vector<std::filesystem::path> config_files_;
     std::vector<std::string> set_env_vars_;
     std::map<std::string, std::unique_ptr<app>> owned_apps_;
-    bool offered_tcp_{false};
-
-    bool expect_auxiliary_context_ = false;
-    fake_netlink_connector::state_e netlink_state_ = fake_netlink_connector::state_e::UP;
-
-    /// Returns true if the given service_instance is configured with a reliable (TCP) port.
-    [[nodiscard]] bool is_tcp_service(service_instance const& si) const;
-
-    /// Sets up the offer-service hook on the given app so that the auxiliary
-    /// io_context is registered transparently on the first TCP service offer.
-    void setup_offer_hook(app* a);
 
     /// Serializes _cfg to <base>/<_file_name>.json, remembers the file for removal on teardown
     /// and returns its path.

@@ -73,6 +73,10 @@ private:
 
 class stub_factory : public abstract_socket_factory {
 public:
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const&) override {
+        return std::make_unique<boost::asio::io_context>();
+    }
+
     std::shared_ptr<abstract_netlink_connector> create_netlink_connector(boost::asio::io_context&, const boost::asio::ip::address&,
                                                                          const boost::asio::ip::address&, bool) override {
         return nullptr;

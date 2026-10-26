@@ -14,6 +14,10 @@ namespace vsomeip_v3::testing {
  **/
 class delegating_socket_factory : public abstract_socket_factory {
 public:
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const& _name) override {
+        return impl_->create_io_context(_name);
+    }
+
     std::shared_ptr<abstract_netlink_connector> create_netlink_connector(boost::asio::io_context& _io, const boost::asio::ip::address& _a,
                                                                          const boost::asio::ip::address& _b, bool _c) override {
         return impl_->create_netlink_connector(_io, _a, _b, _c);

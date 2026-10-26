@@ -88,13 +88,8 @@ app* base_fake_socket_fixture::start_client(std::string const& _name) {
         LOCAL_LOG << "no app created with this name";
         return nullptr;
     }
-    socket_manager_->add(_name);
     if (!it->second->start()) {
         LOCAL_LOG << "Application: " << _name << " could not be started";
-        name_to_client_.erase(_name);
-    }
-    if (!socket_manager_->await_assignment(_name)) {
-        LOCAL_LOG << "Application: " << _name << " could not be assigned to an io_context";
         name_to_client_.erase(_name);
     }
     LOCAL_LOG << "Application: " << _name << " is considered started";

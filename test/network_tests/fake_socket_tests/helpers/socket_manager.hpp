@@ -54,29 +54,22 @@ class socket_manager : public std::enable_shared_from_this<socket_manager> {
 public:
     ~socket_manager();
     /**
-     * this function will assume that the next unknown
-     * io_context memory address is belongig to the passed in name.
+     * Associates @p _io with the application name it was created for
+     * (see fake_socket_factory::create_io_context()).
      * This mapping is used later to identify connections between different
      * applications.
      */
-    void add(std::string const& app);
+    void register_io_context(std::string const& _name, boost::asio::io_context* _io);
 
     /**
      * Because some sockets are not closed explicitly
      * (e.g. local_tcp_server_endpoint sockets that were connected to),
-     * this function guarantees that these sockets belonging to the application,
-     * do not try to use the io_context upon closing.
+     * this function guarantees that these sockets belonging to the io_context,
+     * do not try to use it upon closing.
      * Note that connected sockets (from other applications) are still receiving
      * connection errors.
      */
-    void clear_handler(std::string const& app);
-
-    /**
-     * Waits until either the timeout expires, or the name could be associated
-     * with the memory address of some boost::asio::io_context.
-     * @see socket_manager::add()
-     */
-    [[nodiscard]] bool await_assignment(std::string const& _app, std::chrono::milliseconds _timeout = std::chrono::seconds(3));
+    void clear_handler(boost::asio::io_context* _io);
 
     /**
      *
@@ -629,7 +622,7 @@ private:
                                      std::vector<std::shared_ptr<fake_socket_handle>>& _keep_alive,
                                      std::scoped_lock<std::mutex> const& _lock);
 
-    void try_add(boost::asio::io_context* _io, fd_t _fd, char const* _type);
+    void add_fd(boost::asio::io_context* _io, fd_t _fd, char const* _type);
 
     std::shared_ptr<app_connection> get_or_create_connection(std::string const& _client, std::string const& _server);
 
@@ -661,7 +654,6 @@ private:
 
     mutable std::mutex mtx_;
     bool react_on_unassigned_udp_port_{false};
-    std::condition_variable assignment_cv_;
     std::condition_variable connectable_cv_;
     std::condition_variable multicast_join_cv_;
     std::atomic<fd_t> next_fd_{1};
@@ -681,7 +673,7 @@ private:
     // the socket_manager will be notified once the io_context is destroyed,
     // which is then used to ensure that the referenced io_context (that is now invalid),
     // is no longer used to schedule any other task.
-    std::map<std::string, std::unique_ptr<boost::asio::steady_timer>> timers_;
+    std::map<boost::asio::io_context*, std::unique_ptr<boost::asio::steady_timer>> timers_;
 
     std::map<std::string, vsomeip_sec_client_t> app_name_to_identity_;
     std::map<std::string, size_t> app_name_to_ignore_connections_count_;

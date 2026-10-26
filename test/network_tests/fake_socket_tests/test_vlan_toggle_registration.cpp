@@ -309,10 +309,6 @@ TEST_F(test_vlan_toggle_registration, block_register_using_drop_command_once) {
     // Start router first
     start_router();
 
-    // For client, we want to block the first ASSIGN_CLIENT
-    // Use drop_command_once to set up the block
-    create_app(client_name_);
-
     // Prepare to drop the first ASSIGN_CLIENT command
     auto fut = drop_command_once(client_name_, routingmanager_name_, protocol::id_e::ASSIGN_CLIENT_ID);
 

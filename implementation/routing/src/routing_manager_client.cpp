@@ -188,6 +188,10 @@ async::hook routing_manager_client::stop() {
         state_machine_->target_shutdown();
         // Transition to ST_DEREGISTERED so that a subsequent start() finds a clean state.
         state_machine_->deregistered();
+        // The debounce guards against reconnect loops, not against a deliberate restart.
+        sender_debounce_->stop();
+        sender_debounce_active_ = false;
+        start_sender_after_debounce_ = false;
         when_no_sender = flush_sender(lock);
         auto stop_and_clear = [](auto& receiver) {
             if (receiver) {

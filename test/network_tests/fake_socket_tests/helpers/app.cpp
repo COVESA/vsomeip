@@ -74,21 +74,9 @@ void app::offer(interface const& _interface) {
 }
 
 void app::offer(service_instance _si) {
-    auto offer_impl = [this, _si]() {
-        TEST_LOG << "[app] \"" << app_->get_name() << "\" is offering: " << _si;
+    TEST_LOG << "[app] \"" << app_->get_name() << "\" is offering: " << _si;
 
-        app_->offer_service(_si.service_, _si.instance_, _si.major_, _si.minor_);
-    };
-
-    if (offer_service_hook_) {
-        offer_service_hook_(offer_impl, _si);
-    } else {
-        offer_impl();
-    }
-}
-
-void app::set_offer_service_hook(offer_service_hook_t hook) {
-    offer_service_hook_ = std::move(hook);
+    app_->offer_service(_si.service_, _si.instance_, _si.major_, _si.minor_);
 }
 
 void app::offer_event(service_instance _si, event_spec const& _ei) {
@@ -431,5 +419,13 @@ void app::set_routing_state(vsomeip::routing_state_e _state) {
 
 void app::register_sd_acceptance_handler(sd_acceptance_handler_t const& _handler) {
     app_->register_sd_acceptance_handler(_handler);
+}
+
+void app::clear_records() {
+    app_state_record_.clear();
+    message_record_.clear();
+    availability_record_.clear();
+    bool_availability_record_.clear();
+    subscription_record_.clear();
 }
 }

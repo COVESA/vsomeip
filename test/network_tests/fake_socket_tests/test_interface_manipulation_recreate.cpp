@@ -76,8 +76,8 @@ TEST_F(interface_manipulation_recreate, no_spurious_availability_when_recreated_
                 << "service did not become available on iteration " << i;
 
         // drop the freshly established link, while the provider may still be repeating its OFFER
-        ASSERT_TRUE(ecu_one.set_routing(fake_netlink_connector::state_e::DOWN));
-        ASSERT_TRUE(ecu_two.set_routing(fake_netlink_connector::state_e::DOWN));
+        ecu_one.set_routing(fake_netlink_connector::state_e::DOWN);
+        ecu_two.set_routing(fake_netlink_connector::state_e::DOWN);
 
         router_two->availability_record_.clear();
         EXPECT_FALSE(router_two->availability_record_.wait_for_any(service_availability::available(interface_.instance_),

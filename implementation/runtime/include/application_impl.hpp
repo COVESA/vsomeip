@@ -344,7 +344,7 @@ private:
     pthread_t start_thread_;
 #endif
 
-    boost::asio::io_context io_;
+    std::unique_ptr<boost::asio::io_context> const io_;
     std::vector<std::shared_ptr<std::thread>> io_threads_;
     boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_;
 

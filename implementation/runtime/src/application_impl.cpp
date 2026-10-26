@@ -31,6 +31,7 @@
 #include "../../configuration/include/configuration.hpp"
 #include "../../configuration/include/configuration_plugin_impl.hpp"
 #include "../../plugin/include/plugin_manager_impl.hpp"
+#include "../../endpoints/include/abstract_socket_factory.hpp"
 #include "../../endpoints/include/boardnet_endpoint.hpp"
 #include "../../routing/include/routing_manager_impl.hpp"
 #include "../../routing/include/routing_manager_client.hpp"
@@ -53,9 +54,10 @@ application_impl::application_impl(const std::string& _name, const std::string& 
 #if defined(__linux__) || defined(__QNX__)
     start_thread_{0},
 #endif
-    work_(io_.get_executor()), routing_{nullptr}, state_{state_type_e::ST_DEREGISTERED}, security_mode_{security_mode_e::SM_ON},
-    is_dispatching_{false}, max_dispatchers_{VSOMEIP_DEFAULT_MAX_DISPATCHERS}, max_dispatch_time_{VSOMEIP_DEFAULT_MAX_DISPATCH_TIME},
-    stopping_{false}, is_routing_manager_host_{false}, watchdog_timer_{io_}, client_side_logging_{false}, has_session_handling_{true} {
+    io_{abstract_socket_factory::get()->create_io_context(_name)}, work_(io_->get_executor()), routing_{nullptr},
+    state_{state_type_e::ST_DEREGISTERED}, security_mode_{security_mode_e::SM_ON}, is_dispatching_{false},
+    max_dispatchers_{VSOMEIP_DEFAULT_MAX_DISPATCHERS}, max_dispatch_time_{VSOMEIP_DEFAULT_MAX_DISPATCH_TIME}, stopping_{false},
+    is_routing_manager_host_{false}, watchdog_timer_{*io_}, client_side_logging_{false}, has_session_handling_{true} {
 }
 
 application_impl::~application_impl() {
@@ -206,7 +208,7 @@ bool application_impl::init() {
             client_ = utility::get_client_id_base(its_diagnosis, its_diagnosis_mask);
             utility::request_client_id(configuration_, name_, client_);
         }
-        routing_app_ = std::make_unique<routing_application>(io_, configuration_, name_, policy_manager_, security_, trace_connector_);
+        routing_app_ = std::make_unique<routing_application>(*io_, configuration_, name_, policy_manager_, security_, trace_connector_);
     }
 
     VSOMEIP_INFO << "Instantiating routing manager [Proxy].";
@@ -273,8 +275,8 @@ void application_impl::start() {
             }
         }
 
-        if (io_.stopped()) {
-            io_.restart();
+        if (io_->stopped()) {
+            io_->restart();
         }
 
         VSOMEIP_INFO << "Starting vsomeip application \"" << name_ << "\" (" << hex4(client_) << ") using " << io_thread_count << " threads"
@@ -318,7 +320,7 @@ void application_impl::start() {
                         ;
 
                 try {
-                    io_.run();
+                    io_->run();
 
                     if (!stopping_) {
                         VSOMEIP_FATAL << "I/O context has unexpectedly exited for thread " << hex4(client_) << "_io" << std::setw(2)
@@ -370,7 +372,7 @@ void application_impl::start() {
     }
 
     try {
-        io_.run();
+        io_->run();
         if (!stopping_) {
             VSOMEIP_FATAL << "I/O context has unexpectedly exited for thread " << hex4(client_) << "_io00" << ", application '" << name_
                           << "', id " << std::hex << std::this_thread::get_id()
@@ -482,7 +484,7 @@ void application_impl::stop() {
     stop_caller_id_ = std::this_thread::get_id();
 
     // no need to pass a `shared_ptr`, because by definition the app must be alive if an io thread is still executing!
-    boost::asio::post(io_, [this]() {
+    boost::asio::post(*io_, [this]() {
         // NOTE: quite a few assumptions baked here:
         // 1) if the application did not yet start, it will, and it will start, then stop due to this handler
         // 2) handler executes necessarily after `io.run()`, therefore after routing and dispatching starts
@@ -519,13 +521,13 @@ void application_impl::stop() {
                     // handlers, so the io context has to keep running until they report back
                     routing_app_->stop().then([this, inner_weak_self = weak_from_this()] {
                         if (auto inner_self = inner_weak_self.lock(); inner_self) {
-                            io_.stop();
+                            io_->stop();
                         }
                     });
                     return;
                 }
 
-                io_.stop();
+                io_->stop();
             }
         };
 
@@ -1174,7 +1176,7 @@ diagnosis_t application_impl::get_diagnosis() const {
 }
 
 boost::asio::io_context& application_impl::get_io() {
-    return io_;
+    return *io_;
 }
 
 void application_impl::on_state(state_type_e _state) {
@@ -1500,7 +1502,7 @@ void application_impl::invoke_handler(std::unique_lock<std::mutex>& _lock, std::
             std::make_shared<sync_handler>(_handler->service_id_, _handler->instance_id_, _handler->method_id_, _handler->session_id_,
                                            _handler->eventgroup_id_, _handler->client_id_, _handler->handler_type_);
 
-    boost::asio::steady_timer its_dispatcher_timer(io_);
+    boost::asio::steady_timer its_dispatcher_timer(*io_);
     its_dispatcher_timer.expires_after(std::chrono::milliseconds(max_dispatch_time_));
     its_dispatcher_timer.async_wait([this, its_sync_handler](const boost::system::error_code& _error) {
         if (!_error) {
@@ -1536,8 +1538,8 @@ void application_impl::invoke_handler(std::unique_lock<std::mutex>& _lock, std::
             || (1 == client_side_logging_filter_.count(std::make_tuple(its_sync_handler->service_id_, its_sync_handler->instance_id_))))) {
         VSOMEIP_INFO << "Invoking handler: (" << hex4(client_) << "): [" << hex4(its_sync_handler->service_id_) << "."
                      << hex4(its_sync_handler->instance_id_) << "." << hex4(its_sync_handler->method_id_) << ":"
-                     << hex4(its_sync_handler->session_id_) << "] "
-                     << "type=" << static_cast<uint32_t>(its_sync_handler->handler_type_) << " thread=" << std::hex << its_id;
+                     << hex4(its_sync_handler->session_id_) << "] " << "type=" << static_cast<uint32_t>(its_sync_handler->handler_type_)
+                     << " thread=" << std::hex << its_id;
     }
 
     running_dispatchers_.insert(its_id);
@@ -1949,7 +1951,7 @@ bool application_impl::is_local_endpoint(const boost::asio::ip::address& _unicas
         // 1) we cannot be routing host (another process is already routing host), or
         // 2) we are a guest and therefore `its_endpoint` is a nonsense address
         boost::asio::ip::tcp::endpoint its_endpoint(_unicast, _port);
-        boost::asio::ip::tcp::socket its_socket(io_);
+        boost::asio::ip::tcp::socket its_socket(*io_);
 
         its_socket.open(its_endpoint.protocol());
         its_socket.set_option(boost::asio::socket_base::reuse_address(true));

@@ -201,6 +201,10 @@ template<typename Protocol>
 void vsomeip_v3::server_endpoint_impl<Protocol>::update_last_departure(endpoint_data_type& /*_data*/) { }
 
 struct mocked_socket_factory : public vsomeip_v3::abstract_socket_factory {
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const&) override {
+        return std::make_unique<boost::asio::io_context>();
+    }
+
 #if defined(__linux__)
     std::shared_ptr<vsomeip_v3::abstract_netlink_connector>
     create_netlink_connector(boost::asio::io_context&, const boost::asio::ip::address&, const boost::asio::ip::address&, bool) override {
