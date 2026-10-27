@@ -929,24 +929,12 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
                         return;
                     }
                 } else { // Notification or Response
-                    // TODO for external security ports are checked.
-                    // Notification and responses were originally send out by the "sender".
-                    // With the refactoring towards client-server we have to temporarily "lie"
-                    // to security about the port we received the message from...
-                    auto sec_client = _peer_data.sec_client_;
-
-                    // If port is VSOMEIP_SEC_PORT_UNUSED (0) the connection is over UDS.
-                    // Subtracting 1 from 0 would wrap around to VSOMEIP_SEC_PORT_UNSET
-                    // (0xFFFF) which is not a valid registered port
-                    if (ntohs(_peer_data.sec_client_.port) != VSOMEIP_SEC_PORT_UNUSED) {
-                        sec_client.port = htons(ntohs(_peer_data.sec_client_.port) - 1);
-                    }
-
                     // Verifies security offer rule for messages (notifications and
                     // responses).
-                    if (bool is_offer_access_ok = (VSOMEIP_SEC_OK
-                                                   == get_security()->is_client_allowed_to_offer(&sec_client, its_message->get_service(),
-                                                                                                 its_message->get_instance()));
+                    if (bool is_offer_access_ok =
+                                (VSOMEIP_SEC_OK
+                                 == get_security()->is_client_allowed_to_offer(&_peer_data.sec_client_, its_message->get_service(),
+                                                                               its_message->get_instance()));
                         !is_offer_access_ok) {
                         VSOMEIP_ERROR << "vSomeIP Security: Client 0x" << hex4(get_client())
                                       << " : routing_manager_client::on_message: received a "
