@@ -321,40 +321,40 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
     }
     // 5. Services
     std::string its_unicast_address = its_configuration->get_unicast_address(0x1234, 0x0022);
-    uint16_t its_reliable_port = its_configuration->get_reliable_port(0x1234, 0x0022);
-    uint16_t its_unreliable_port = its_configuration->get_unreliable_port(0x1234, 0x0022);
+    uint16_t its_reliable_port = its_configuration->get_reliable_port(0x1234, 0x0022, vsomeip::DEFAULT_MAJOR);
+    uint16_t its_unreliable_port = its_configuration->get_unreliable_port(0x1234, 0x0022, vsomeip::DEFAULT_MAJOR);
 
     EXPECT_TRUE(check<std::string>(its_unicast_address, _expected_unicast_address_1234_0022, "UNICAST_ADDRESS_1234_0022"));
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_1234_0022, "RELIABLE_PORT_1234_0022"));
     EXPECT_TRUE(check<uint16_t>(its_unreliable_port, _expected_unreliable_port_1234_0022, "UNRELIABLE_PORT_1234_0022"));
 
     its_unicast_address = its_configuration->get_unicast_address(0x1234, 0x0023);
-    its_reliable_port = its_configuration->get_reliable_port(0x1234, 0x0023);
-    its_unreliable_port = its_configuration->get_unreliable_port(0x1234, 0x0023);
+    its_reliable_port = its_configuration->get_reliable_port(0x1234, 0x0023, vsomeip::DEFAULT_MAJOR);
+    its_unreliable_port = its_configuration->get_unreliable_port(0x1234, 0x0023, vsomeip::DEFAULT_MAJOR);
 
     EXPECT_TRUE(check<std::string>(its_unicast_address, _expected_unicast_address_1234_0023, "UNICAST_ADDRESS_1234_0023"));
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_1234_0023, "RELIABLE_PORT_1234_0023"));
     EXPECT_TRUE(check<uint16_t>(its_unreliable_port, _expected_unreliable_port_1234_0023, "UNRELIABLE_PORT_1234_0023"));
 
     its_unicast_address = its_configuration->get_unicast_address(0x2277, 0x0022);
-    its_reliable_port = its_configuration->get_reliable_port(0x2277, 0x0022);
-    its_unreliable_port = its_configuration->get_unreliable_port(0x2277, 0x0022);
+    its_reliable_port = its_configuration->get_reliable_port(0x2277, 0x0022, vsomeip::DEFAULT_MAJOR);
+    its_unreliable_port = its_configuration->get_unreliable_port(0x2277, 0x0022, vsomeip::DEFAULT_MAJOR);
 
     EXPECT_TRUE(check<std::string>(its_unicast_address, _expected_unicast_address_2277_0022, "UNICAST_ADDRESS_2277_0022"));
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_2277_0022, "RELIABLE_PORT_2277_0022"));
     EXPECT_TRUE(check<uint16_t>(its_unreliable_port, _expected_unreliable_port_2277_0022, "UNRELIABLE_PORT_2277_0022"));
 
     its_unicast_address = its_configuration->get_unicast_address(0x2266, 0x0022);
-    its_reliable_port = its_configuration->get_reliable_port(0x2266, 0x0022);
-    its_unreliable_port = its_configuration->get_unreliable_port(0x2266, 0x0022);
+    its_reliable_port = its_configuration->get_reliable_port(0x2266, 0x0022, vsomeip::DEFAULT_MAJOR);
+    its_unreliable_port = its_configuration->get_unreliable_port(0x2266, 0x0022, vsomeip::DEFAULT_MAJOR);
 
     EXPECT_TRUE(check<std::string>(its_unicast_address, _expected_unicast_address_2266_0022, "UNICAST_ADDRESS_2266_0022"));
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_2266_0022, "RELIABLE_PORT_2266_0022"));
     EXPECT_TRUE(check<uint16_t>(its_unreliable_port, _expected_unreliable_port_2266_0022, "UNRELIABLE_PORT_2266_0022"));
 
     its_unicast_address = its_configuration->get_unicast_address(0x4466, 0x0321);
-    its_reliable_port = its_configuration->get_reliable_port(0x4466, 0x0321);
-    its_unreliable_port = its_configuration->get_unreliable_port(0x4466, 0x0321);
+    its_reliable_port = its_configuration->get_reliable_port(0x4466, 0x0321, vsomeip::DEFAULT_MAJOR);
+    its_unreliable_port = its_configuration->get_unreliable_port(0x4466, 0x0321, vsomeip::DEFAULT_MAJOR);
 
     EXPECT_TRUE(check<std::string>(its_unicast_address, _expected_unicast_address_4466_0321, "UNICAST_ADDRESS_4466_0321"));
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_4466_0321, "RELIABLE_PORT_4466_0321"));
@@ -824,6 +824,84 @@ TEST(configuration_test, network_state_log_interval) {
     ASSERT_TRUE(conf);
 
     EXPECT_EQ(conf->get_network_state_log_interval(), 12'000);
+}
+
+TEST(configuration_test, major_versions) {
+    /// check that each major version of a service instance can have a "services" entry of its own.
+    /// An entry without "major" is used for every major version without an entry of its own, and for
+    /// ANY_MAJOR. Without such an entry, ANY_MAJOR uses the lowest configured major version.
+    /// Entries are ignored if they repeat a major version or lack a valid one.
+
+    write_config("major_versions.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "services":
+    [
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "unreliable": "30501",
+            "debounce-times": { "requests": { "0x0001": { "debounce-time": "5", "maximum-retention-time": "10" } } }
+        },
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "major": "2",
+            "reliable": { "port": "30510", "enable-magic-cookies": "true" }
+        },
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "major": "0x3",
+            "unreliable": "30503",
+            "debounce-times": { "requests": { "0x0001": { "debounce-time": "7", "maximum-retention-time": "14" } } }
+        },
+        { "service": "0x1234", "instance": "0x0001", "major": "2", "unreliable": "30590" },
+        { "service": "0x9abc", "instance": "0x0001", "major": "0xff", "unreliable": "30591" },
+        { "service": "0x9abd", "instance": "0x0001", "major": "abc", "unreliable": "30592" },
+        { "service": "0x5678", "instance": "0x0001", "major": "2", "unreliable": "30602" },
+        { "service": "0x5678", "instance": "0x0001", "major": "1", "unreliable": "30601" }
+    ]
+}
+    )");
+
+    std::shared_ptr<vsomeip::configuration> conf = load_config("major_versions", "major_versions.json");
+    ASSERT_TRUE(conf);
+
+    // own transports, with the major version given in decimal and in hex: major 2 is reliable only,
+    // although the entry without "major" is unreliable
+    EXPECT_EQ(conf->get_reliable_port(0x1234, 0x0001, 2), 30510);
+    EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, 2), vsomeip::ILLEGAL_PORT);
+    EXPECT_EQ(conf->get_reliable_port(0x1234, 0x0001, 3), vsomeip::ILLEGAL_PORT);
+    EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, 3), 30503);
+    EXPECT_TRUE(conf->has_enabled_magic_cookies("10.0.2.15", 30510));
+
+    // a major version without an entry of its own, DEFAULT_MAJOR and ANY_MAJOR use the entry without "major"
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(1), vsomeip::DEFAULT_MAJOR, vsomeip::ANY_MAJOR}) {
+        EXPECT_EQ(conf->get_reliable_port(0x1234, 0x0001, its_major), vsomeip::ILLEGAL_PORT) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, its_major), 30501) << "major " << static_cast<int>(its_major);
+    }
+
+    // the n-PDU timings of each major version are found through its own port
+    std::chrono::nanoseconds its_debounce(0), its_retention(0);
+    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30501, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(5));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(10));
+    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30503, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(7));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(14));
+
+    // ignored entries: a repeated major version, ANY_MAJOR and a major version that is no number
+    EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, 2), vsomeip::ILLEGAL_PORT);
+    EXPECT_FALSE(conf->is_offered_remote(0x9abc, 0x0001));
+    EXPECT_FALSE(conf->is_offered_remote(0x9abd, 0x0001));
+
+    // without an entry without "major", a major version without an entry is not configured,
+    // and ANY_MAJOR uses the lowest configured major version
+    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 1), 30601);
+    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 2), 30602);
+    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 3), vsomeip::ILLEGAL_PORT);
+    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, vsomeip::ANY_MAJOR), 30601);
 }
 
 TEST(configuration_test, eventgroup_multiple_events) {

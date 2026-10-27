@@ -1637,8 +1637,8 @@ void routing_manager_impl::init_service_info(service_t _service, instance_t _ins
         // Create server endpoints for local services only
         if (_is_local_service) {
             const bool is_someip = configuration_->is_someip(_service, _instance);
-            uint16_t its_reliable_port = configuration_->get_reliable_port(_service, _instance);
-            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_service, _instance);
+            uint16_t its_reliable_port = configuration_->get_reliable_port(_service, _instance, _major);
+            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_service, _instance, _major);
             if (ILLEGAL_PORT != its_reliable_port) {
                 auto its_reliable_endpoint =
                         ep_mgr_impl_->find_or_create_server_endpoint(its_reliable_port, true, is_someip, _service, _instance, _major);
@@ -2134,8 +2134,8 @@ void routing_manager_impl::init_routing_info() {
     VSOMEIP_INFO << "Service Discovery disabled. Using static routing information.";
     for (auto i : configuration_->get_remote_services()) {
         boost::asio::ip::address its_address(boost::asio::ip::make_address(configuration_->get_unicast_address(i.first, i.second)));
-        uint16_t its_reliable_port = configuration_->get_reliable_port(i.first, i.second);
-        uint16_t its_unreliable_port = configuration_->get_unreliable_port(i.first, i.second);
+        uint16_t its_reliable_port = configuration_->get_reliable_port(i.first, i.second, DEFAULT_MAJOR);
+        uint16_t its_unreliable_port = configuration_->get_unreliable_port(i.first, i.second, DEFAULT_MAJOR);
 
         if (its_reliable_port != ILLEGAL_PORT || its_unreliable_port != ILLEGAL_PORT) {
 
@@ -2175,13 +2175,13 @@ void routing_manager_impl::on_inbound_subscribe(std::shared_ptr<remote_subscript
     // Get remote port(s)
     auto its_reliable = _subscription->get_reliable();
     if (its_reliable) {
-        uint16_t its_port = configuration_->get_reliable_port(its_service, its_instance);
+        uint16_t its_port = configuration_->get_reliable_port(its_service, its_instance, its_major);
         its_reliable->set_remote_port(its_port);
     }
 
     auto its_unreliable = _subscription->get_unreliable();
     if (its_unreliable) {
-        uint16_t its_port = configuration_->get_unreliable_port(its_service, its_instance);
+        uint16_t its_port = configuration_->get_unreliable_port(its_service, its_instance, its_major);
         its_unreliable->set_remote_port(its_port);
     }
 

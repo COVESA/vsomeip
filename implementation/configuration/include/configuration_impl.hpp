@@ -108,9 +108,9 @@ public:
 
     std::string get_unicast_address(service_t _service, instance_t _instance) const;
 
-    uint16_t get_reliable_port(service_t _service, instance_t _instance) const;
+    uint16_t get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const;
     bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const;
-    uint16_t get_unreliable_port(service_t _service, instance_t _instance) const;
+    uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const;
 
     void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
                                         std::chrono::nanoseconds* _debounce_time, std::chrono::nanoseconds* _max_retention_time) const;
@@ -382,8 +382,8 @@ private:
 
     servicegroup* find_servicegroup(const std::string& _name) const;
     std::shared_ptr<client> find_client(service_instance_t _si) const;
-    std::shared_ptr<service> find_service(service_instance_t _si) const;
-    std::shared_ptr<service> find_service_unlocked(service_instance_t _si) const;
+    std::shared_ptr<service> find_service(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
+    std::shared_ptr<service> find_service_unlocked(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
     std::shared_ptr<service> find_service(service_t _service, const std::string& _address, uint16_t _port) const;
     std::shared_ptr<eventgroup> find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const;
     bool find_port(uint16_t& _port, uint16_t _remote, bool _reliable, std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
@@ -458,7 +458,7 @@ protected:
     std::set<client_t> client_identifiers_;
 
     mutable std::mutex services_mutex_;
-    service_instance_map<std::shared_ptr<service>> services_;
+    std::map<versioned_service_instance_t, std::shared_ptr<service>> services_;
 
     // (IP, port, service)
     std::map<std::tuple<std::string, uint16_t, service_t>, std::shared_ptr<service>> services_by_ip_port_;

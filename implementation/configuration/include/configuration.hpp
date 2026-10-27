@@ -107,9 +107,9 @@ public:
     virtual routing_state_internal_e get_initial_routing_state() const = 0;
 
     virtual std::string get_unicast_address(service_t _service, instance_t _instance) const = 0;
-    virtual uint16_t get_reliable_port(service_t _service, instance_t _instance) const = 0;
+    virtual uint16_t get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const = 0;
     virtual bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const = 0;
-    virtual uint16_t get_unreliable_port(service_t _service, instance_t _instance) const = 0;
+    virtual uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const = 0;
 
     virtual void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
                                                 std::chrono::nanoseconds* _debounce_time,

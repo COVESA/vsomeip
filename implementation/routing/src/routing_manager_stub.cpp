@@ -723,8 +723,8 @@ void routing_manager_stub::on_offered_service_request(client_t _client, offer_ty
     offered_services_.for_each_available(ANY_SERVICE, ANY_INSTANCE, ANY_MAJOR, ANY_MINOR, [&](const local_offering_table::entry& _entry) {
         // skip services which are offered on remote hosts
         if (_entry.client != VSOMEIP_ROUTING_CLIENT) {
-            uint16_t its_reliable_port = configuration_->get_reliable_port(_entry.service, _entry.instance);
-            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_entry.service, _entry.instance);
+            uint16_t its_reliable_port = configuration_->get_reliable_port(_entry.service, _entry.instance, _entry.major);
+            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_entry.service, _entry.instance, _entry.major);
             bool has_port = (its_reliable_port != ILLEGAL_PORT || its_unreliable_port != ILLEGAL_PORT);
 
             if (_offer_type == offer_type_e::OT_ALL || (_offer_type == offer_type_e::OT_LOCAL && !has_port)

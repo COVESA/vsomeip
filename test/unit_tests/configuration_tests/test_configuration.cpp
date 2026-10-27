@@ -550,7 +550,7 @@ TEST_F(test_configuration_impl, concurrent_reads_during_load_optional_see_stable
     EXPECT_EQ(its_mismatches.load(), 0u);
     // The readers did race against real work, not against an already-done parse.
     EXPECT_EQ(its_config->get_unicast_address(), boost::asio::ip::make_address("10.10.10.10"));
-    EXPECT_EQ(its_config->get_unreliable_port(0x1234, 0x0001), 30509);
+    EXPECT_EQ(its_config->get_unreliable_port(0x1234, 0x0001, vsomeip_v3::DEFAULT_MAJOR), 30509);
 }
 
 // Same window as above, on the security path: load_optional() appends the

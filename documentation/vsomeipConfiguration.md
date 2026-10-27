@@ -1063,6 +1063,9 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
 - **services** (array) - Contains the services of the service provider.
     - **service** - The id of the service.
     - **instance** - The id of the service instance.
+    - **major** (optional) - The major version the entry configures. Valid values are `0x00` to `0xfe`. Each major version of a service instance can have an entry of its own, e.g. to be offered on its own ports. An entry without `major` is the default: every major version without an entry of its own uses it. If a service instance has no such default, only major versions with an entry of their own are configured. An entry is ignored if its major version is not valid or already has an entry.
+    **NOTE**: Configuring a major version can be used, but is not fully supported yet. An error is logged for each entry with `major`.
+    **NOTE**: Only the ports are looked up for a specific major version. Settings that are looked up by port, such as `debounce-times`, are therefore taken from the entry whose ports are used: a major version with an entry of its own uses that entry's settings, all other major versions use the default's. All other settings are taken from the default or, if there is none, from the entry of the lowest major version.
     - **protocol** (optional) - The protocol that is used to implement the service instance. The default value is `someip`. If a different setting is provided, vsomeip does not open the specified port (server side) or does not connect to the specified port (client side). Thus, this option can be used to let the service discovery announce a service that is externally implemented.
     - **unicast** (optional) - The unicast that hosts the service instance.
     **NOTE**: The unicast address is needed if external service instances shall be used, but service discovery is disabled. In this case, the provided unicast address is used to access the service instance.
@@ -1250,6 +1253,45 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
     }
 ],
 
+```
+
+</details>
+
+<details><summary>Major version configuration</summary>
+
+- Major version 2 of service 0x0106/0x63 is offered on TCP port 30510, with its own debounce times for requests to method 0x0001.
+- All other major versions of the service instance are offered on UDP port 30506.
+
+```json
+"services" :
+	[
+		{
+			"service" : "0x0106",
+			"instance" : "0x63",
+			"unreliable" : "30506"
+		},
+		{
+			"service" : "0x0106",
+			"instance" : "0x63",
+			"major" : "2",
+			"reliable" :
+			{
+				"port" : "30510",
+				"enable-magic-cookies" : "true"
+			},
+			"debounce-times" :
+			{
+				"requests" :
+				{
+					"0x0001" :
+					{
+						"debounce-time" : "10",
+						"maximum-retention-time" : "50"
+					}
+				}
+			}
+		}
+	]
 ```
 
 </details>

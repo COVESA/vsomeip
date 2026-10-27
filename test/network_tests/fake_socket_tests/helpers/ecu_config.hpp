@@ -45,6 +45,7 @@ struct reliable_port_config {
 };
 struct service_config {
     service_instance si_;
+    bool has_major_{false};
     std::optional<port_t> unreliable_port_;
     std::optional<reliable_port_config> reliable_port_;
     std::vector<event_config> events_;
@@ -147,6 +148,9 @@ struct ecu_config {
     /// Delivers eventgroup @p _eventgroup of the offered @p _si via multicast.
     ecu_config& with_eventgroup_multicast(service_instance _si, vsomeip::eventgroup_t _eventgroup, std::string _address, port_t _port,
                                           uint8_t _threshold = 1);
+
+    /// Configures the offered @p _si as a service of its own, used only for its major version.
+    ecu_config& with_major_version(service_instance _si);
 
     /// Adds an "acceptances" entry, i.e. the SD acceptance rules of one remote device.
     ecu_config& add_acceptance(acceptance_config rule);

@@ -20,9 +20,10 @@ struct service {
     service() = delete;
 
     explicit service(service_t _service, instance_t _instance) :
-        service_instance_{_service, _instance}, reliable_(0), unreliable_(0), protocol_("someip") { }
+        service_instance_{_service, _instance, ANY_MAJOR}, reliable_(0), unreliable_(0), protocol_("someip") { }
 
-    service_instance_t service_instance_;
+    // ANY_MAJOR configures all major versions without a configuration of their own
+    versioned_service_instance_t service_instance_;
 
     std::string unicast_address_;
 

@@ -87,6 +87,15 @@ ecu_config& ecu_config::with_eventgroup_multicast(service_instance _si, vsomeip:
     return *this;
 }
 
+ecu_config& ecu_config::with_major_version(service_instance _si) {
+    for (auto& svc : services_) {
+        if (svc.si_.service_ == _si.service_ && svc.si_.instance_ == _si.instance_ && svc.si_.major_ == _si.major_) {
+            svc.has_major_ = true;
+        }
+    }
+    return *this;
+}
+
 ecu_config& ecu_config::with_initial_delay(uint32_t min, uint32_t max) {
     service_discovery_.initial_delay_min_ = min;
     service_discovery_.initial_delay_max_ = max;
@@ -187,6 +196,9 @@ void to_json(std::ostringstream& o, const security_credentials& credentials) {
 void to_json(std::ostringstream& o, const service_config& svc) {
     o << R"({ "service" : ")" << to_hex(svc.si_.service_) << "\",";
     o << R"( "instance" : ")" << to_hex(svc.si_.instance_) << "\"";
+    if (svc.has_major_) {
+        o << R"(, "major" : ")" << static_cast<int>(svc.si_.major_) << "\"";
+    }
     if (svc.unreliable_port_) {
         o << R"(, "unreliable" : ")" << *svc.unreliable_port_ << "\"";
     }

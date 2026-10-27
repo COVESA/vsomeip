@@ -464,8 +464,8 @@ bool configuration_impl::remote_offer_info_remove(service_t _service, instance_t
         VSOMEIP_ERROR_P << "Shall only be called after normal configuration has been parsed";
     } else {
         std::scoped_lock its_lock(services_mutex_);
-        const auto search = services_.find(service_instance_t{_service, _instance});
-        if (services_.count(service_instance_t{_service, _instance}) > 0) {
+        const auto search = services_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR});
+        if (services_.count(versioned_service_instance_t{_service, _instance, ANY_MAJOR}) > 0) {
             VSOMEIP_INFO << "Removing remote configuration for service [" << hex4(_service) << "." << hex4(_instance) << "]";
             if (_reliable) {
                 search->second->reliable_ = ILLEGAL_PORT;
@@ -2040,6 +2040,7 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
     try {
         bool is_loaded(true);
         bool use_magic_cookies(false);
+        bool has_valid_major(true);
 
         auto its_service = std::make_shared<service>(0, 0);
         its_service->reliable_ = its_service->unreliable_ = ILLEGAL_PORT;
@@ -2099,8 +2100,29 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
                     its_converter >> its_service->service_instance_.service;
                 } else if (its_key == "instance") {
                     its_converter >> its_service->service_instance_.instance;
+                } else if (its_key == "major") {
+                    // Read into a wider type: major_version_t is a byte, which a stream extracts as a character
+                    uint32_t its_major(ANY_MAJOR);
+                    // ANY_MAJOR is a wildcard, not a version a service can be offered with
+                    if (!(its_converter >> its_major) || its_major >= ANY_MAJOR) {
+                        has_valid_major = false;
+                    } else {
+                        its_service->service_instance_.major = static_cast<major_version_t>(its_major);
+                    }
                 }
             }
+        }
+
+        if (!has_valid_major) {
+            VSOMEIP_ERROR_P << "Ignoring configuration of service [" << hex4(its_service->service_instance_.service) << "."
+                            << hex4(its_service->service_instance_.instance) << "] without a valid major version";
+            is_loaded = false;
+        }
+
+        // Accepted, but not fully supported yet
+        if (its_service->service_instance_.major != ANY_MAJOR) {
+            VSOMEIP_ERROR_P << "Configuration of service [" << its_service->service_instance_
+                            << "] defines a major version, which is not fully supported yet";
         }
 
         if (services_.count(its_service->service_instance_) > 0) {
@@ -2852,22 +2874,22 @@ std::string configuration_impl::get_unicast_address(service_t _service, instance
     return its_unicast_address;
 }
 
-uint16_t configuration_impl::get_reliable_port(service_t _service, instance_t _instance) const {
+uint16_t configuration_impl::get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const {
     std::scoped_lock its_lock(services_mutex_);
     uint16_t its_reliable(ILLEGAL_PORT);
 
-    if (auto its_service = find_service_unlocked({_service, _instance}); its_service) {
+    if (auto its_service = find_service_unlocked({_service, _instance}, _major); its_service) {
         its_reliable = its_service->reliable_;
     }
 
     return its_reliable;
 }
 
-uint16_t configuration_impl::get_unreliable_port(service_t _service, instance_t _instance) const {
+uint16_t configuration_impl::get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const {
     std::scoped_lock its_lock(services_mutex_);
     uint16_t its_unreliable = ILLEGAL_PORT;
 
-    if (auto its_service = find_service_unlocked({_service, _instance}); its_service) {
+    if (auto its_service = find_service_unlocked({_service, _instance}, _major); its_service) {
         its_unreliable = its_service->unreliable_;
     }
 
@@ -3232,7 +3254,7 @@ void configuration_impl::get_event_update_properties(service_t _service, instanc
                                                      std::chrono::milliseconds& _cycle, bool& _change_resets_cycle,
                                                      bool& _update_on_change) const {
 
-    const auto search = services_.find(service_instance_t{_service, _instance});
+    const auto search = services_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR});
     if (search != services_.end()) {
         const auto its_events = search->second->events_;
         const auto find_event = its_events.find(_event);
@@ -3402,15 +3424,29 @@ reliability_type_e configuration_impl::get_service_reliability(service_t _servic
     return its_reliability;
 }
 
-std::shared_ptr<service> configuration_impl::find_service(service_instance_t _si) const {
+std::shared_ptr<service> configuration_impl::find_service(service_instance_t _si, major_version_t _major) const {
     std::scoped_lock its_lock(services_mutex_);
-    return find_service_unlocked(_si);
+    return find_service_unlocked(_si, _major);
 }
 
-std::shared_ptr<service> configuration_impl::find_service_unlocked(service_instance_t _si) const {
+std::shared_ptr<service> configuration_impl::find_service_unlocked(service_instance_t _si, major_version_t _major) const {
 
-    if (const auto search = services_.find(_si); search != services_.end()) {
+    // The configuration of the major version itself
+    if (const auto search = services_.find({_si.service, _si.instance, _major}); search != services_.end()) {
         return search->second;
+    }
+
+    // The configuration of all major versions without a configuration of their own
+    if (const auto search = services_.find({_si.service, _si.instance, ANY_MAJOR}); search != services_.end()) {
+        return search->second;
+    }
+
+    // Without a major version, use the lowest configured one, as routing_manager_impl::find_service does
+    if (_major == ANY_MAJOR) {
+        if (const auto search = services_.lower_bound({_si.service, _si.instance, 0});
+            search != services_.end() && search->first.service == _si.service && search->first.instance == _si.instance) {
+            return search->second;
+        }
     }
 
     return std::shared_ptr<service>();
@@ -3481,8 +3517,8 @@ bool configuration_impl::log_version() const {
 }
 
 bool configuration_impl::is_offered_remote(service_t _service, instance_t _instance) const {
-    uint16_t reliable_port = get_reliable_port(_service, _instance);
-    uint16_t unreliable_port = get_unreliable_port(_service, _instance);
+    uint16_t reliable_port = get_reliable_port(_service, _instance, ANY_MAJOR);
+    uint16_t unreliable_port = get_unreliable_port(_service, _instance, ANY_MAJOR);
     return (reliable_port != ILLEGAL_PORT || unreliable_port != ILLEGAL_PORT);
 }
 

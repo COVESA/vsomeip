@@ -65,6 +65,7 @@ set(TEST_SUITES
     test_interface_manipulation_recreate
     test_multiversion_support
     test_multiversion_aggregate_offering_events
+    test_multiversion_major_version_ports
     test_multicast_eventgroup
     test_send_offer_check
     test_pending_offers_and_requests
