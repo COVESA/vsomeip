@@ -113,20 +113,6 @@ cmake -DDEFAULT_CONFIGURATION_FILE=<DEFAULT CONFIGURATION FILE> ..
 
 The default configuration file is `/etc/vsomeip.json`.
 
-### Compilation with changed (maximimum) wait times for local TCP ports
-
-If local communication is done via TCP, we depend on the availability of the network.
-Therefore, server port creation and therefore port assignment might fail. If the failure is causes by the port already being in use, we use the next available port.
-For all other failure, we wait for a wait time until we retry with the same port. If the overall wait time of all retries exceeds the maximum wait time, the endpoint creation is aborted.
-To configure wait time and maximum wait time, call cmake with:
-
-```bash
-cmake -DIPC_PORT_WAIT_TIME=50 -DIPC_PORT_MAX_WAIT_TIME=2000 ..
-```
-
-The `default values are a wait time of 100ms` and a `maximum wait time of 10000ms`.
-These configurations have no effect if local communication uses UDS (default).
-
 ### Compilation with user defined "READY" message
 
 To compile vsomeip with a user defined message signal the IP routing to be ready to send/receive messages, call cmake like:

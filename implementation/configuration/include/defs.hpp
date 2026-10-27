@@ -1,0 +1,149 @@
+
+// Copyright (C) 2014-2026 Bayerische Motoren Werke Aktiengesellschaft (BMW AG)
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+#pragma once
+
+/**
+ * Codebase-wide internal definitions, nothing that should be changed at build or by users
+ */
+
+#include <cstdint>
+#include <limits>
+
+#include <vsomeip/primitive_types.hpp>
+#include <vsomeip/structured_types.hpp>
+
+// environment variables used in the codebase
+#define VSOMEIP_ENV_APPLICATION_NAME                    "VSOMEIP_APPLICATION_NAME"
+#define VSOMEIP_ENV_CONFIGURATION                       "VSOMEIP_CONFIGURATION"
+#define VSOMEIP_ENV_MANDATORY_CONFIGURATION_FILES       "VSOMEIP_MANDATORY_CONFIGURATION_FILES"
+#define VSOMEIP_ENV_CLIENTSIDELOGGING                   "VSOMEIP_CLIENTSIDELOGGING"
+#define VSOMEIP_ENV_BASE_PATH                           "VSOMEIP_BASE_PATH"
+
+// when VSOMEIP_DISABLE_ENV_VARS is defined (set via CMake option VSOMEIP_DISABLE_ENV_VARS),
+// a specific subset of environment variable reads are suppressed and always return nullptr.
+// this hardens deployments where environment-based configuration overrides are undesirable.
+#ifdef VSOMEIP_DISABLE_ENV_VARS
+#include <vsomeip/internal/logger.hpp>
+#define VSOMEIP_GETENV(name) nullptr
+#else
+#include <cstdlib>
+#define VSOMEIP_GETENV(name) std::getenv(name)
+#endif
+
+#define VSOMEIP_LOCAL_CONFIGURATION_FILE                "./vsomeip.json"
+#define VSOMEIP_MANDATORY_CONFIGURATION_FILES                                                      \
+    "vsomeip_std.json,vsomeip_app.json,vsomeip_events.json,vsomeip_plc.json,vsomeip_log.json,"     \
+    "vsomeip_security.json,vsomeip_whitelist.json,vsomeip_policy_extensions.json,"                 \
+    "vsomeip_portcfg.json,vsomeip_device.json"
+
+#define VSOMEIP_LOCAL_CONFIGURATION_FOLDER              "./vsomeip"
+
+// default IPC TCP ports
+#define VSOMEIP_ROUTING_HOST_PORT_DEFAULT               31490
+#ifdef _WIN32
+#define VSOMEIP_INTERNAL_BASE_PORT                      51234
+#endif
+
+#define VSOMEIP_NETMASK                                 "255.255.255.0"
+#define VSOMEIP_DIAGNOSIS_ADDRESS                       0x01
+#define VSOMEIP_DEFAULT_UDS_PERMISSIONS                 0666
+
+#ifdef _WIN32
+#define VSOMEIP_SEC_LIBRARY                             "vsomeip_sec.dll"
+#else
+#define VSOMEIP_SEC_LIBRARY                             "libvsomeip-sec.so.1"
+#endif
+
+// endpoint-related
+#define VSOMEIP_DEFAULT_CONNECT_TIMEOUT                 100 // ms
+#define VSOMEIP_MAX_CONNECT_TIMEOUT                     1600 // ms
+#define VSOMEIP_RECONNECT_TIMEOUT                       30000 // ms
+#define VSOMEIP_DEFAULT_CONNECTING_TIMEOUT              500 // ms
+#define VSOMEIP_ACCEPTOR_RETRY_TIME                     10 // ms
+#define VSOMEIP_ACCEPTOR_MAX_RETRY_TIME                 10000 // ms
+
+#define VSOMEIP_DEFAULT_LOG_NETWORK                     0 // ms
+#define VSOMEIP_DEFAULT_LOG_NETWORK_HOST                10000 // ms
+#define VSOMEIP_DEFAULT_LOG_NETWORK_STATE_INITIAL_INTVL 1000 // ms
+#define VSOMEIP_DEFAULT_LOG_STATUS                      0 // ms
+#define VSOMEIP_DEFAULT_QUEUE_WARN_SIZE                 32768
+
+#define VSOMEIP_MAX_TCP_CONNECT_TIME                    5000 // ms
+#define VSOMEIP_MAX_TCP_RESTART_ABORTS                  5
+#define VSOMEIP_MAX_TCP_SENT_WAIT_TIME                  10000 // ms
+#define VSOMEIP_TCP_USER_TIMEOUT                        3000 // ms
+
+#define VSOMEIP_TP_MAX_SEGMENT_LENGTH_DEFAULT           1392 // bytes
+
+#define VSOMEIP_DEFAULT_BUFFER_SHRINK_THRESHOLD         5
+
+#define VSOMEIP_DEFAULT_PING_TIMEOUT                    5000 // ms
+
+#define VSOMEIP_DEFAULT_UDP_RCV_BUFFER_SIZE             0 // bytes, disabled
+
+#define VSOMEIP_DEFAULT_IO_THREAD_COUNT                 1
+#define VSOMEIP_DEFAULT_IO_THREAD_NICE_LEVEL            0
+
+#define VSOMEIP_DEFAULT_MAX_DISPATCH_TIME               100 // ms
+#define VSOMEIP_DEFAULT_MAX_DISPATCHERS                 10 // threads
+
+#define VSOMEIP_REQUEST_DEBOUNCE_TIME                   0 // ms, disabled
+#define VSOMEIP_DEFAULT_STATISTICS_MAX_MSG              500
+#define VSOMEIP_DEFAULT_STATISTICS_MIN_FREQ             5
+#define VSOMEIP_DEFAULT_STATISTICS_INTERVAL             10000 // ms
+
+#define VSOMEIP_DEFAULT_MAX_REMOTE_SUBSCRIBERS          3
+
+#define VSOMEIP_MINIMUM_CHECK_TTL_TIMEOUT               100 // ms
+#define VSOMEIP_MULTICAST_OPTION_SLOW_THRESHOLD         500 // ms
+
+// wait-on-close for boardnet TCP communication
+#define VSOMEIP_TCP_CLOSE_SEND_BUFFER_CHECK_PERIOD      10 // ms
+#define VSOMEIP_TCP_CLOSE_SEND_BUFFER_RETRIES           (100 / VSOMEIP_TCP_CLOSE_SEND_BUFFER_CHECK_PERIOD) // Retry for 100ms
+
+// wait-on-close for boardnet UDP communication
+#define VSOMEIP_UDP_CLOSE_SEND_BUFFER_CHECK_PERIOD      10 // ms
+#define VSOMEIP_UDP_CLOSE_SEND_BUFFER_RETRIES           (100 / VSOMEIP_UDP_CLOSE_SEND_BUFFER_CHECK_PERIOD) // Retry for 100ms
+
+// wait-on-close for local communication
+#define VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_CHECK_PERIOD    10 // ms
+#define VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_RETRIES         (100 / VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_CHECK_PERIOD) // Retry for 100ms
+
+// default TCP parameters, both local and external
+#define VSOMEIP_DEFAULT_TCP_USER_TIMEOUT                3000 // ms
+#define VSOMEIP_DEFAULT_TCP_KEEPIDLE                    1
+#define VSOMEIP_DEFAULT_TCP_KEEPINTVL                   1
+#define VSOMEIP_DEFAULT_TCP_KEEPCNT                     3
+
+#define VSOMEIP_DEFAULT_NPDU_DEBOUNCING_NANO            2 * 1000 * 1000 // ns
+#define VSOMEIP_DEFAULT_NPDU_MAXIMUM_RETENTION_NANO     5 * 1000 * 1000 // ns
+
+#define VSOMEIP_ROUTING_CLIENT                          0
+#define VSOMEIP_CLIENT_UNSET                            0xFFFF
+
+namespace vsomeip_v3 {
+
+typedef enum { SUBSCRIPTION_ACKNOWLEDGED, SUBSCRIPTION_NOT_ACKNOWLEDGED, IS_SUBSCRIBING } subscription_state_e;
+
+inline constexpr uint32_t DEFAULT_MAX_MESSAGE_SIZE = 10 * 1024 * 1024; // 10MiB
+
+inline constexpr uint32_t QUEUE_SIZE_UNLIMITED = (std::numeric_limits<uint32_t>::max)();
+
+inline constexpr uint32_t VSOMEIP_UDP_BUFFER_SIZE = 1536;
+
+inline constexpr uint32_t MAX_RECONNECTS_UNLIMITED = (std::numeric_limits<uint32_t>::max)();
+inline constexpr uint32_t MAX_RECONNECTS_LOCAL = 5;
+
+inline constexpr uid_t ANY_UID = (std::numeric_limits<uid_t>::max)();
+inline constexpr gid_t ANY_GID = (std::numeric_limits<gid_t>::max)();
+
+enum class port_type_e { PT_OPTIONAL, PT_SECURE, PT_UNSECURE, PT_UNKNOWN };
+
+typedef uint8_t partition_id_t;
+const partition_id_t VSOMEIP_DEFAULT_PARTITION_ID = 0;
+
+} // namespace vsomeip_v3

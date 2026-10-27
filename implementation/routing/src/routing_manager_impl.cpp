@@ -2682,7 +2682,7 @@ void routing_manager_impl::network_state_log_timer_cbk(boost::system::error_code
 void routing_manager_impl::restart_network_state_log_timer() {
     const uint32_t its_target_interval = configuration_->get_network_state_log_interval();
     if (its_target_interval > 0) {
-        const uint32_t its_initial_interval = std::min<uint32_t>(VSOMEIP_DEFAULT_LOG_NETWORK_STATE_INITIAL_INTERVAL, its_target_interval);
+        const uint32_t its_initial_interval = std::min<uint32_t>(VSOMEIP_DEFAULT_LOG_NETWORK_STATE_INITIAL_INTVL, its_target_interval);
         std::scoped_lock its_lock{log_timer_mutex_};
         const std::uint64_t its_generation = ++network_state_log_generation_;
         network_state_log_timer_.expires_after(std::chrono::seconds(0));

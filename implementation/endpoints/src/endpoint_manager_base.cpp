@@ -57,15 +57,15 @@ std::shared_ptr<local_acceptor> endpoint_manager_base::create_uds_local_acceptor
             boost::system::error_code its_error;
             tmp->init(its_error, std::nullopt);
             if (its_error) {
-                its_current_wait_time += IPC_PORT_WAIT_TIME;
-                if (its_current_wait_time > IPC_PORT_MAX_WAIT_TIME) {
+                its_current_wait_time += VSOMEIP_ACCEPTOR_RETRY_TIME;
+                if (its_current_wait_time > VSOMEIP_ACCEPTOR_MAX_RETRY_TIME) {
                     VSOMEIP_ERROR_P << "Local UDS server endpoint initialization failed. Client 0x" << hex4(_client) << " Path: " << _path
                                     << " Reason: " << its_error.message();
                     break;
                 }
-                VSOMEIP_WARNING_P << "Local UDS server endpoint initialization failed, retrying in " << IPC_PORT_WAIT_TIME
+                VSOMEIP_WARNING_P << "Local UDS server endpoint initialization failed, retrying in " << VSOMEIP_ACCEPTOR_RETRY_TIME
                                   << "ms. Client 0x" << hex4(_client) << " Path: " << _path << " Reason: " << its_error.message();
-                std::this_thread::sleep_for(std::chrono::milliseconds(IPC_PORT_WAIT_TIME));
+                std::this_thread::sleep_for(std::chrono::milliseconds(VSOMEIP_ACCEPTOR_RETRY_TIME));
             } else {
                 uds_acceptor = tmp;
                 VSOMEIP_INFO << "Listening @ " << _path;
@@ -108,12 +108,12 @@ std::shared_ptr<local_acceptor> endpoint_manager_base::create_tcp_local_acceptor
                                        << ", mem: " << its_tmp.get();
                     }
                 } else {
-                    its_current_wait_time += IPC_PORT_WAIT_TIME;
-                    if (its_current_wait_time > IPC_PORT_MAX_WAIT_TIME) {
+                    its_current_wait_time += VSOMEIP_ACCEPTOR_RETRY_TIME;
+                    if (its_current_wait_time > VSOMEIP_ACCEPTOR_MAX_RETRY_TIME) {
                         break;
                     }
 
-                    std::this_thread::sleep_for(std::chrono::milliseconds(IPC_PORT_WAIT_TIME));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(VSOMEIP_ACCEPTOR_RETRY_TIME));
                 }
             }
         }

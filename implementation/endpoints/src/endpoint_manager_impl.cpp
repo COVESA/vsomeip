@@ -746,10 +746,10 @@ bool endpoint_manager_impl::create_local_tcp_acceptor(std::shared_ptr<local_acce
                 if (its_error) {
                     VSOMEIP_ERROR_P << "Remote routing root endpoint creation failed (" << its_retry << ") Client 0x"
                                     << hex4(VSOMEIP_ROUTING_CLIENT) << ": " << its_error.message();
-                    std::this_thread::sleep_for(std::chrono::milliseconds(VSOMEIP_ROUTING_ROOT_RECONNECT_INTERVAL));
+                    std::this_thread::sleep_for(std::chrono::milliseconds(VSOMEIP_ACCEPTOR_RETRY_TIME));
                 }
                 its_retry++;
-            } while (its_retry < VSOMEIP_ROUTING_ROOT_RECONNECT_RETRIES && its_error);
+            } while (its_retry < VSOMEIP_ACCEPTOR_MAX_RETRY_TIME && its_error);
 
             if (its_error) {
                 return false;

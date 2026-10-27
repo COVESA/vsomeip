@@ -322,10 +322,16 @@ else()
 endif()
 
 if(ANDROID_CI_BUILD)
-    set(VSOMEIP_CONFIG_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/implementation/configuration/include/android)
+    set(VSOMEIP_CONFIG_INCLUDE_DIR
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include/android
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include # for defs.hpp
+    )
 else()
     # NOTE: internal.hpp is rewritten with a bunch of build-time variables.. hence the build path
-    set(VSOMEIP_CONFIG_INCLUDE_DIR ${PROJECT_BINARY_DIR}/conf_header/)
+    set(VSOMEIP_CONFIG_INCLUDE_DIR
+        ${PROJECT_BINARY_DIR}/conf_header/
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include # for defs.hpp
+    )
 endif()
 
 # Set default include directories
@@ -453,20 +459,6 @@ if (INTERNAL_ROUTING_READY_MESSAGE)
 set (VSOMEIP_INTERNAL_ROUTING_READY_MESSAGE ${INTERNAL_ROUTING_READY_MESSAGE})
 endif ()
 
-set (VSOMEIP_IPC_PORT_WAIT_TIME 100)
-if (IPC_PORT_WAIT_TIME)
-set (VSOMEIP_IPC_PORT_WAIT_TIME ${IPC_PORT_WAIT_TIME})
-endif ()
-
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME 10000)
-if (IPC_PORT_MAX_WAIT_TIME)
-if (${IPC_PORT_MAX_WAIT_TIME} GREATER ${IPC_PORT_WAIT_TIME})
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME ${IPC_PORT_MAX_WAIT_TIME})
-else ()
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME ${VSOMEIP_IPC_PORT_WAIT_TIME})
-endif ()
-endif ()
-
 set(DEFAULT_CONFIGURATION_FOLDER "/etc/vsomeip" CACHE PATH "Default configuration folder")
 message(STATUS "Default configuration folder: ${DEFAULT_CONFIGURATION_FOLDER}")
 
@@ -476,9 +468,6 @@ message(STATUS "Default configuration file: ${DEFAULT_CONFIGURATION_FILE}")
 message("Predefined base path: ${VSOMEIP_BASE_PATH}")
 message("Predefined unicast address: ${VSOMEIP_UNICAST_ADDRESS}")
 message("Predefined diagnosis address: ${VSOMEIP_DIAGNOSIS_ADDRESS}")
-message("Predefined wait times for internal communication (IPC):\
- ${VSOMEIP_IPC_PORT_WAIT_TIME}\
- (max=${VSOMEIP_IPC_PORT_MAX_WAIT_TIME})")
 
 ################################################################################
 # Installation
