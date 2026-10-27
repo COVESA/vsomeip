@@ -91,7 +91,7 @@ public:
     /// @brief Has _client requested the concrete instance [_service._instance]?
     ///
     /// Concrete-only lookup in the host's requested_services_ (no ANY_SERVICE / ANY_INSTANCE widening).
-    virtual bool has_client_requested(client_t _client, service_t _service, instance_t _instance) = 0;
+    virtual bool has_client_requested(client_t _client, service_t _service, instance_t _instance) const = 0;
 
     /// @brief Collect all clients requesting [_service._instance], unioned with the
     /// [_service.ANY_INSTANCE] wildcard, filtered by _major (ANY_MAJOR = every major).

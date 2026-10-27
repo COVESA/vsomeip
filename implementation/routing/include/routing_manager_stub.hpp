@@ -78,16 +78,10 @@ public:
     // Same as contained_in_routing_info but expects offerings_mutex_ to be held by the caller.
     bool contained_in_routing_info_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                             minor_version_t _minor) const;
-    bool send_ping(client_t _client);
-    void handle_requests(const client_t _client, std::set<protocol::service>& _requests);
+    void handle_requests(const client_t _client, const std::set<protocol::service>& _requests) const;
 
-    void deregister_client(client_t _client);
-
-    /// Cleans up pending requests and offers for the given deregistering client.
-    ///
-    /// @returns A list of pending offers that need to be re-offered by the routing manager.
-    std::forward_list<std::tuple<client_t, service_t, instance_t, major_version_t, minor_version_t>>
-    cleanup_pending_entries_for_client(client_t _client);
+    using pending_offers_to_execute_t = std::forward_list<std::tuple<client_t, service_t, instance_t, major_version_t, minor_version_t>>;
+    pending_offers_to_execute_t deregister_client(client_t _client);
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
@@ -101,7 +95,7 @@ public:
 
     void policy_cache_add(uid_t _uid, const std::shared_ptr<payload>& _payload);
     void policy_cache_remove(uid_t _uid);
-    bool is_policy_cached(uid_t _uid);
+    bool is_policy_cached(uid_t _uid) const;
 
     bool send_update_security_policy_request(client_t _client, pending_security_update_id_t _update_id, uid_t _uid,
                                              const std::shared_ptr<payload>& _payload);
@@ -139,7 +133,13 @@ private:
 
     [[nodiscard]] std::string get_client_info(client_t _client) const;
 
-    void on_deregister_application(client_t _client);
+    pending_offers_to_execute_t on_deregister_application(client_t _client);
+
+    /// Removes pending offers for the given deregistering client.
+    ///
+    /// @returns A list of pending offers that need to be re-offered by the routing manager.
+    pending_offers_to_execute_t remove_pending_offers_for_client(client_t _client,
+                                                                 [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock);
 
     void on_offered_service_request(client_t _client, offer_type_e _offer_type);
 
@@ -154,19 +154,20 @@ private:
     void inform_requesters(client_t _hoster, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor,
                            protocol::routing_info_entry_type_e _entry);
 
+    bool send_ping(client_t _client, [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock);
     void on_ping(client_t _client);
     void on_pong(client_t _client);
 
     void init_routing_endpoint();
     void on_ping_timer_expired(boost::system::error_code const& _error);
-    void remove_from_pinged_clients(client_t _client);
+    void remove_from_pinged_clients(client_t _client, [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock);
 
     void remove_client_connections(client_t _client);
 
-    void send_client_routing_info(const client_t _target, protocol::routing_info_entry_data _entry);
-    void send_client_routing_info(const client_t _target, std::vector<protocol::routing_info_entry_data>&& _entries);
+    void send_client_routing_info(const client_t _target, protocol::routing_info_entry_data _entry) const;
+    void send_client_routing_info(const client_t _target, std::vector<protocol::routing_info_entry_data>&& _entries) const;
 
-    void send_client_credentials(client_t _target, std::set<std::pair<uid_t, gid_t>>& _credentials);
+    void send_client_credentials(client_t _target, const std::set<std::pair<uid_t, gid_t>>& _credentials) const;
 
     void on_client_id_timer_expired(boost::system::error_code const& _error);
 
@@ -212,19 +213,20 @@ private:
     std::mutex lazy_load_mtx_;
 
     local_offering_table offered_services_;
+    // Mutex protecting offered_services_, pending_offers_, pending_requests_, pinged_clients_ and pinged_clients_timer_
     mutable std::mutex offerings_mutex_;
-    // map to store pending offers
-    // protected by offerings_mutex_
+
+    // Map to store pending offers.
+    // Protected by offerings_mutex_
     // 1st client id in tuple: client id of new offering application
     // 2nd client id in tuple: client id of previously/stored offering application
     versioned_service_instance_map<std::tuple<minor_version_t, client_t, client_t>> pending_offers_;
 
-    // map to store pending requests
-    // protected by requests_mutex_
+    // Map to store pending requests.
+    // Protected by offerings_mutex_
     // 1st client id corresponds to the id of the offering application
     // 2nd set of client id corresponds to the ids of the requesting applications
     versioned_service_instance_map<std::pair<client_t, std::set<client_t>>> pending_requests_;
-    mutable std::mutex requests_mutex_;
 
     std::shared_ptr<configuration> configuration_;
 
@@ -232,7 +234,8 @@ private:
     routing_mode_e const routing_mode_;
 
     boost::asio::steady_timer pinged_clients_timer_;
-    std::mutex pinged_clients_mutex_;
+    // Clients currently being pinged (i.e. waiting for a pong).
+    // Protected by offerings_mutex_.
     std::map<client_t, boost::asio::steady_timer::time_point> pinged_clients_;
 
     std::mutex pending_security_updates_mutex_;
@@ -245,7 +248,7 @@ private:
     std::mutex security_update_timers_mutex_;
     std::map<pending_security_update_id_t, std::shared_ptr<boost::asio::steady_timer>> security_update_timers_;
 
-    std::mutex updated_security_policies_mutex_;
+    mutable std::mutex updated_security_policies_mutex_;
     std::map<uint32_t, std::shared_ptr<payload>> updated_security_policies_;
 
     mutable std::mutex requester_policies_mutex_;

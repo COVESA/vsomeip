@@ -158,7 +158,7 @@ std::string routing_manager_impl::get_client_info(client_t _client) const {
     return its_info.str();
 }
 
-client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) {
+client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const {
     return stub_->find_local_provider(_service, _instance, _major);
 }
 
@@ -309,7 +309,11 @@ bool routing_manager_impl::is_local_client(client_t _client) const {
 bool routing_manager_impl::offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                          minor_version_t _minor) {
     std::scoped_lock its_lock{mutex_};
+    return offer_service_unlocked(_client, _service, _instance, _major, _minor);
+}
 
+bool routing_manager_impl::offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
+                                                  minor_version_t _minor) {
     if (!stub_->check_local_offer_conflict(_client, _service, _instance, _major, _minor)) {
         VSOMEIP_INFO_P << "(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major) << "." << _minor
                        << "] (" << std::boolalpha << true << ")" << " not offering, returned from check_local_offer_conflict!";
@@ -2702,18 +2706,11 @@ void routing_manager_impl::register_client_error_handler(client_t _client, const
 
 void routing_manager_impl::cleanup_client(client_t _client) {
     VSOMEIP_INFO_P << "self 0x" << hex4(VSOMEIP_ROUTING_CLIENT) << " handles cleanup of client 0x" << hex4(_client);
+    std::scoped_lock its_lock{mutex_};
+    const auto its_pending_offers_to_execute = stub_->deregister_client(_client);
 
-    // Since the client could be offering services that need to be removed
-    // Lock state and offer serialization. This is needed here to prevent
-    // a lock inversion with rms offerings_mutex_
-    {
-        std::scoped_lock its_lock{mutex_};
-        stub_->deregister_client(_client);
-    }
-
-    auto its_pending_offers_to_execute = stub_->cleanup_pending_entries_for_client(_client);
     for (const auto& [client, service, instance, major, minor] : its_pending_offers_to_execute) {
-        offer_service(client, service, instance, major, minor);
+        offer_service_unlocked(client, service, instance, major, minor);
     }
 }
 
@@ -3060,7 +3057,7 @@ bool routing_manager_impl::is_requester(client_t _client, service_t _service, in
     return false;
 }
 
-bool routing_manager_impl::has_client_requested(client_t _client, service_t _service, instance_t _instance) {
+bool routing_manager_impl::has_client_requested(client_t _client, service_t _service, instance_t _instance) const {
     std::scoped_lock its_lock{requested_services_mutex_};
 
     // Concrete-only lookup (no ANY_SERVICE / ANY_INSTANCE widening)

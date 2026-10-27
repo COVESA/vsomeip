@@ -225,9 +225,11 @@ private:
     void forget_expired_offers(const expired_offers_t& _expired_offers, const boost::asio::ip::address& _address,
                                const port_range_t& _range, bool _reliable) const;
 
+    bool offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
+
 public:
     void on_resend_provided_events_response(pending_remote_offer_id_t _id);
-    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major);
+    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
@@ -245,7 +247,7 @@ public:
 
     std::vector<versioned_service_instance_t> get_requested_services(client_t _client) const;
 
-    bool has_client_requested(client_t _client, service_t _service, instance_t _instance);
+    bool has_client_requested(client_t _client, service_t _service, instance_t _instance) const;
 
     std::set<client_t> collect_requesters(service_t _service, instance_t _instance, major_version_t _major);
 
