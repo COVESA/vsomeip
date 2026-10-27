@@ -24,6 +24,8 @@
 #include <dlt/dlt.h>
 #endif
 
+#include <vsomeip/internal/logger.hpp>
+
 /**
  * @brief Template for test main
  *
@@ -94,6 +96,11 @@
         if (setenv("VSOMEIP_CONFIGURATION", logger_config.c_str(), 0)) {
             return EXIT_FAILURE;
         }
+        // The logger is an immortal singleton that reads the global configuration exactly once, on creation.
+        // Creating it now allows removing the variable again, so that it cannot override the explicit
+        // configuration path or the default configuration of the applications under test.
+        VSOMEIP_DEBUG << "test_main: logger configured from " << logger_config.string();
+        unsetenv("VSOMEIP_CONFIGURATION");
     }
 
     // setup timeout
