@@ -345,7 +345,7 @@ TEST_F(test_pending_offers_and_requests, release_drops_pending_rerequest) {
      * A consumer releases a service while its re-request waits for the pong of the provider.
      * The release must drop the pending request, so the pong must not hand S to the consumer again.
      *
-     * 0. router, provider (offering S) and consumer are started, the consumer uses S (which opens consumer -> provider)
+     * 0. router, provider (offering S and S2) and consumer are started, the consumer uses S (which opens consumer -> provider)
      * 1. the consumer -> provider connection breaks: the consumer marks S unavailable and re-requests it from the router
      * 2. the router parks the re-request as pending and pings the provider, the ping is held back
      * 3. the consumer releases S
@@ -354,6 +354,7 @@ TEST_F(test_pending_offers_and_requests, release_drops_pending_rerequest) {
      * Note: the routing info is checked instead of the availability, as the consumer silently ignores a RIE_ADD for a released service.
      **/
     start_apps();
+    provider_->offer(service_instance_two_);
 
     // 0.
     consumer_->request_service(service_instance_);
@@ -375,6 +376,12 @@ TEST_F(test_pending_offers_and_requests, release_drops_pending_rerequest) {
     TEST_LOG << "[step] the consumer releases S";
     consumer_->release_service(service_instance_);
     ASSERT_TRUE(wait_for_command(consumer_name_, routingmanager_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    // Barrier: RELEASE_SERVICE_ID having reached the router's socket does not mean the router has handled it. The pong arrives on
+    // another connection (provider -> router), so the router could handle it first and replay the request. The router handles the
+    // consumer's commands in order and answers REQUEST_SERVICE immediately, so S2 becoming available means it handled the RELEASE.
+    consumer_->request_service(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
 
     // 4.
     router_to_provider_gate_->block(false);
@@ -382,11 +389,10 @@ TEST_F(test_pending_offers_and_requests, release_drops_pending_rerequest) {
             << "the provider did not answer the ping";
 
     // 5.
-    // Barrier instead of a negative wait: the router handles the provider's commands in order, so S2 becoming available means
-    // it processed the pong before. A replayed request would have sent RIE_ADD of S to the consumer before RIE_ADD of S2.
-    consumer_->request_service(service_instance_two_);
-    provider_->offer(service_instance_two_);
-    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+    // Barrier instead of a negative wait: the router handles the provider's commands in order, so S2 becoming unavailable means
+    // it processed the pong before. A replayed request would have sent RIE_ADD of S to the consumer before RIE_DELETE of S2.
+    provider_->stop_offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
             << consumer_->availability_record_;
     EXPECT_TRUE(routing_info->equals({})) << "the pong replayed the released request: " << routing_info->to_string();
 }
