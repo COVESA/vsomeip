@@ -1405,14 +1405,47 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
                                                 [[maybe_unused]] const vsomeip_sec_client_t* _sec_client, uint8_t _status_check,
                                                 bool _is_from_remote) {
 
-    std::scoped_lock lck(event_registration_mutex_);
     event_t its_event_id = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
     client_t its_client_id = bithelper::read_uint16_be(&_data[VSOMEIP_CLIENT_POS_MIN]);
+    auto its_length = utility::get_payload_size(_data, _length);
 
     bool has_forwarded(false);
 
-    std::shared_ptr<event> its_event = find_event(_service, _instance, _major, its_event_id);
-    if (its_event) {
+    std::shared_ptr<event> its_event;
+    std::set<client_t> its_subscribers;
+    {
+        // The lookup and the placeholder registration below must be atomic against the other
+        // register_event() callers (register_shadow_event(), insert_subscription()), otherwise two
+        // event objects can be created for the same key. Only this section needs the mutex: the
+        // delivery path below works on the event's own locks and must not hold it while sending.
+        std::scoped_lock lck(event_registration_mutex_);
+        its_event = find_event(_service, _instance, _major, its_event_id);
+        if (!its_event) {
+            if (has_subscribed_eventgroup(_service, _instance, _major)) {
+                if (!is_suppress_event(_service, _instance, its_event_id)) {
+                    VSOMEIP_WARNING_P << "Caching unregistered event [" << hex4(_service) << "." << hex4(_instance) << "."
+                                      << hex4(its_event_id) << "]";
+                }
+
+                register_event(host_->get_client(), _service, _instance, _major, its_event_id, {}, event_type_e::ET_UNKNOWN,
+                               _reliable ? reliability_type_e::RT_RELIABLE : reliability_type_e::RT_UNRELIABLE,
+                               std::chrono::milliseconds::zero(), false, true, nullptr, true, true, true, lck);
+
+                its_event = find_event(_service, _instance, _major, its_event_id);
+                if (its_event) {
+                    auto its_payload = runtime::get()->create_payload(&_data[VSOMEIP_PAYLOAD_POS], its_length);
+                    its_event->set_payload(its_payload, true);
+                } else {
+                    VSOMEIP_ERROR_P << "Event registration failed [" << hex4(_service) << "." << hex4(_instance) << "."
+                                    << hex4(its_event_id) << "]";
+                }
+            } else if (!is_suppress_event(_service, _instance, its_event_id)) {
+                VSOMEIP_WARNING_P << "Dropping unregistered event [" << hex4(_service) << "." << hex4(_instance) << "."
+                                  << hex4(its_event_id) << "] Service has no subscribed eventgroup.";
+            }
+            return has_forwarded;
+        }
+
         if (!its_event->is_provided()) {
             if (its_event->get_subscribers().size() == 0) {
                 // no subscribers for this specific event / check subscriptions
@@ -1447,72 +1480,46 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
             its_event->set_reliability(_reliable ? reliability_type_e::RT_RELIABLE : reliability_type_e::RT_UNRELIABLE);
         }
 
-        auto its_length = utility::get_payload_size(_data, _length);
-        auto its_payload = runtime::get()->create_payload(&_data[VSOMEIP_PAYLOAD_POS], its_length);
-
         // Ignore the filter for messages coming from other local clients
         // as the filter was already applied there.
-        auto its_subscribers = its_event->update_and_get_filtered_subscribers(its_payload, _is_from_remote);
+        auto its_payload = runtime::get()->create_payload(&_data[VSOMEIP_PAYLOAD_POS], its_length);
+        its_subscribers = its_event->update_and_get_filtered_subscribers(its_payload, _is_from_remote);
+    }
 
-        // incoming events statistics: track both received and (post-debounce) forwarded counts
-        const bool its_forwarded = (its_event->get_type() != event_type_e::ET_SELECTIVE_EVENT) ? !its_subscribers.empty() : true;
-        (void)insert_event_statistics(_service, _instance, its_event_id, its_length, its_forwarded ? 1u : 0u);
+    // incoming events statistics: track both received and (post-debounce) forwarded counts
+    const bool its_forwarded = (its_event->get_type() != event_type_e::ET_SELECTIVE_EVENT) ? !its_subscribers.empty() : true;
+    (void)insert_event_statistics(_service, _instance, its_event_id, its_length, its_forwarded ? 1u : 0u);
 
-        if (its_event->get_type() != event_type_e::ET_SELECTIVE_EVENT) {
-            for (const auto its_local_client : its_subscribers) {
-                if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_local_client); its_local_target) {
-                    if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
-                                   _status_check, VSOMEIP_ROUTING_CLIENT)) {
-                        has_forwarded = true;
-                    } else {
-                        VSOMEIP_WARNING_P << "Failed to send event [" << hex4(_service) << "." << hex4(_instance) << "."
-                                          << hex4(its_event_id) << "] to local client 0x" << hex4(its_local_client);
-                    }
+    if (its_event->get_type() != event_type_e::ET_SELECTIVE_EVENT) {
+        for (const auto its_local_client : its_subscribers) {
+            if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_local_client); its_local_target) {
+                if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
+                               _status_check, VSOMEIP_ROUTING_CLIENT)) {
+                    has_forwarded = true;
                 } else {
-                    VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_local_client)
-                                    << " to send event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id) << "]";
+                    VSOMEIP_WARNING_P << "Failed to send event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
+                                      << "] to local client 0x" << hex4(its_local_client);
                 }
-            }
-        } else {
-            if (its_subscribers.count(its_client_id) > 0) {
-                if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_client_id); its_local_target) {
-                    if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
-                                   _status_check, VSOMEIP_ROUTING_CLIENT)) {
-                        has_forwarded = true;
-                    } else {
-                        VSOMEIP_WARNING_P << "Failed to send selective event [" << hex4(_service) << "." << hex4(_instance) << "."
-                                          << hex4(its_event_id) << "] to local client 0x" << hex4(its_client_id);
-                    }
-                } else {
-                    VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_client_id)
-                                    << " to send selective event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
-                                    << "]";
-                }
+            } else {
+                VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_local_client) << " to send event ["
+                                << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id) << "]";
             }
         }
     } else {
-        if (has_subscribed_eventgroup(_service, _instance, _major)) {
-            if (!is_suppress_event(_service, _instance, its_event_id)) {
-                VSOMEIP_WARNING_P << "Caching unregistered event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
-                                  << "]";
-            }
-
-            register_event(host_->get_client(), _service, _instance, _major, its_event_id, {}, event_type_e::ET_UNKNOWN,
-                           _reliable ? reliability_type_e::RT_RELIABLE : reliability_type_e::RT_UNRELIABLE,
-                           std::chrono::milliseconds::zero(), false, true, nullptr, true, true, true, lck);
-
-            its_event = find_event(_service, _instance, _major, its_event_id);
-            if (its_event) {
-                auto its_length = utility::get_payload_size(_data, _length);
-                auto its_payload = runtime::get()->create_payload(&_data[VSOMEIP_PAYLOAD_POS], its_length);
-                its_event->set_payload(its_payload, true);
+        if (its_subscribers.count(its_client_id) > 0) {
+            if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_client_id); its_local_target) {
+                if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
+                               _status_check, VSOMEIP_ROUTING_CLIENT)) {
+                    has_forwarded = true;
+                } else {
+                    VSOMEIP_WARNING_P << "Failed to send selective event [" << hex4(_service) << "." << hex4(_instance) << "."
+                                      << hex4(its_event_id) << "] to local client 0x" << hex4(its_client_id);
+                }
             } else {
-                VSOMEIP_ERROR_P << "Event registration failed [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
+                VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_client_id)
+                                << " to send selective event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
                                 << "]";
             }
-        } else if (!is_suppress_event(_service, _instance, its_event_id)) {
-            VSOMEIP_WARNING_P << "Dropping unregistered event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
-                              << "] Service has no subscribed eventgroup.";
         }
     }
     return has_forwarded;
