@@ -501,14 +501,13 @@ struct test_multiversion_support_aggregate_consumption : public multiversion_fix
     // provider_v1_ecu_/provider_v2_ecu_ each offer only their own major -- reusing the
     // client-only boardnet::ecu_one_config/ecu_two_config bases (stripped of the unrelated
     // service_3344 baked into ecu_two_config) purely for their distinct unicast IP/router
-    // name/network; consumer_ecu_ never offers anything.
+    // name/network; consumer_ecu_ offers nothing remotely.
     //
     // Each ECU gets its own diagnosis address so their auto-assigned client ids don't collide --
     // utility::request_client_id() reads diagnosis/mask fresh from _config per call (no longer
     // function-local-static-cached), so this now gives each ECU its own non-overlapping range.
     ecu_setup provider_v1_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_v1_}), *socket_manager_};
     ecu_setup provider_v2_ecu_{"provider_v2", ecu_config{boardnet::ecu_two_config}.add_interface({interface_v2_}), *socket_manager_};
-    // consumer_ecu_ never offers anything.
     ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
 
     app* provider_v1_;
@@ -1487,8 +1486,6 @@ TEST_F(test_multiversion_support_aggregate_consumption, releasing_the_only_reque
 }
 
 TEST_F(test_multiversion_support_aggregate_consumption, releasing_an_undiscovered_any_major_request_stops_find_service_after_resume) {
-    GTEST_SKIP() << "Requires another sensor mechanism, as it is not guaranteed that the release is processed by the router, before the "
-                    "suspend,resume cycle finishes";
     // With repetitions_max_ == 0, request_service() sends exactly ONE FindService per SD start
     // cycle -- this isolates the resume-triggered (second) burst from any natural repetition-phase
     // traffic belonging to the original, immediately-released request.
@@ -1501,44 +1498,42 @@ TEST_F(test_multiversion_support_aggregate_consumption, releasing_an_undiscovere
     service_instance const any_major{
             .service_ = interface_v1_.instance_.service_, .instance_ = interface_v1_.instance_.instance_, .major_ = ANY_MAJOR};
 
-    // Wait for the router to have actually received (and, on the same read, processed) both the
-    // request and the release before touching routing state: both are asynchronous IPC commands
-    // from client_any_'s own thread, while set_routing_state() below runs synchronously on THIS
-    // thread, independent of the router's IPC processing -- without this, request/release could
-    // still be in flight when suspend/resume runs, making the scenario non-deterministic.
     client_any_->request_service(any_major);
-    ASSERT_TRUE(wait_for_command("client_any", consumer_ecu_.router_name_, protocol::id_e::REQUEST_SERVICE_ID, socket_role::server));
-
     client_any_->release_service(any_major);
-    ASSERT_TRUE(wait_for_command("client_any", consumer_ecu_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    // Answered only after the router processed the release (commands run in order); not local, so SD finds it as well.
+    service_instance const barrier{.service_ = 0x2000, .instance_ = 0x1, .major_ = 0x1, .minor_ = 0x0};
+    client_v2_->offer(barrier);
+    client_any_->request_service(barrier);
+    ASSERT_TRUE(client_any_->availability_record_.wait_for_any(service_availability::available(barrier)))
+            << client_any_->availability_record_;
 
-    // Only now arm the gate for the resume-triggered FindService -- the original request's own,
-    // legitimate initial FindService (sent while processing the REQUEST_SERVICE command above) is
-    // irrelevant and must not be mistaken for the bug under test.
-    gate->block_at(someip_gate::sd_predicate{[service = any_major.service_, instance = any_major.instance_](auto const& msg) {
+    // Suspend stops the find debounce timer, so the gate only sees what the resume sends.
+    consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+
+    // The resume resends every requested_ entry in one SD message. barrier is still requested, so its FindService proves
+    // that this message was sent, and an entry left behind for any_major would be part of it.
+    auto any_major_found = std::make_shared<std::atomic<bool>>(false);
+    gate->block_at(someip_gate::sd_predicate{[any_major_found, any_major, barrier](auto const& msg) {
+        bool barrier_found{false};
         for (auto const& e : msg->get_entries()) {
-            if (e->get_type() == sd::entry_type_e::FIND_SERVICE && e->get_service() == service && e->get_instance() == instance) {
-                return true;
+            if (e->get_type() != sd::entry_type_e::FIND_SERVICE) {
+                continue;
+            }
+            if (e->get_service() == any_major.service_ && e->get_instance() == any_major.instance_) {
+                *any_major_found = true;
+            }
+            if (e->get_service() == barrier.service_ && e->get_instance() == barrier.instance_) {
+                barrier_found = true;
             }
         }
-        return false;
+        return barrier_found;
     }});
 
-    // Trigger the suspend -> resume cycle that resets every SD requested_ entry's sent_counter to
-    // 0. routing_manager_impl::set_routing_state() runs each transition synchronously (including
-    // flushing SD sends on suspend) before returning, so back-to-back calls are safe here.
-    consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
 
-    // Correct behavior: release_service() erased the ANY_MAJOR-keyed SD requested_ entry, so
-    // resume's sent_counter reset loop has nothing to find for this (service, instance), and no
-    // FindService is ever emitted. Currently: find_services() returned empty (nothing was ever
-    // offered), the per-major teardown loop never ran, discovery_->release_service() was never
-    // called, and the orphaned ANY_MAJOR entry gets its counter reset and re-fires on resume.
-    EXPECT_FALSE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(3))))
-            << "a FindService was observed after resume for a service that was requested then "
-               "released before ever being offered -- its SD requested_ entry was never erased -- "
-               "see review finding 6";
+    ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30)))) << "no FindService was sent after resume";
+    EXPECT_FALSE(any_major_found->load())
+            << "a FindService was sent after resume for a service that was requested and released before it was ever offered";
 }
 // Ensure that a FIND_OFFER is only dispatched for explicit requests, i.e. if a client requests
 // v2 and another ANY_MAJOR both requests should be dispatched, but if v2 is dropped only the
@@ -1576,7 +1571,12 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_does_n
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     gate->block(false);
     client_v1_->release_service(interface_v1_.instance_);
-    ASSERT_TRUE(wait_for_command(client_v1_name_, consumer_ecu_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    // Answered only after the router processed the release (commands run in order).
+    service_instance const barrier{.service_ = 0x2000, .instance_ = 0x1, .major_ = 0x1, .minor_ = 0x0};
+    client_v2_->offer(barrier);
+    client_v1_->request_service(barrier);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_any(service_availability::available(barrier)))
+            << client_v1_->availability_record_;
 
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
 
@@ -1588,13 +1588,13 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_does_n
                 seen_after_resume->has_any_ = e->get_major_version() == ANY_MAJOR || seen_after_resume->has_any_.load();
             }
         }
-        return seen_after_resume->has_v1_ && seen_after_resume->has_any_;
+        return seen_after_resume->has_any_.load();
     }});
 
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
 
-    EXPECT_FALSE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::milliseconds(100))));
-    EXPECT_TRUE(seen_after_resume->has_any_.load());
+    // The resume resends every requested_ entry in one SD message, so an entry left behind for v1 would come with ANY_MAJOR.
+    ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_FALSE(seen_after_resume->has_v1_.load());
 }
 
