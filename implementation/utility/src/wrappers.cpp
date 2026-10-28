@@ -10,7 +10,10 @@
 #include <cstdlib>
 #include <cstdio>
 #include <fcntl.h>
+#include <arpa/inet.h>
+#include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -20,6 +23,46 @@
 #include "logger_ext.hpp" // for VSOMEIP_FATAL
 
 void react(int fd, const char* func, int _errno);
+
+constexpr uint16_t MIN_PORT = 30490;
+constexpr uint16_t MAX_PORT = 34998;
+constexpr size_t MAX_LOGGED_PAYLOAD_BYTES = 64;
+
+void check_source_port(int _fd, const void* _buf, ssize_t _len, const struct sockaddr* _src_addr, const socklen_t* _addrlen) {
+    if (!_src_addr || !_addrlen) {
+        return;
+    }
+
+    uint16_t its_port;
+    char its_address[INET_ADDRSTRLEN] = {};
+    if (_src_addr->sa_family == AF_INET && *_addrlen >= sizeof(sockaddr_in)) {
+        const auto* its_v4 = reinterpret_cast<const sockaddr_in*>(_src_addr);
+        its_port = ntohs(its_v4->sin_port);
+        inet_ntop(AF_INET, &its_v4->sin_addr, its_address, sizeof(its_address));
+    } else {
+        return;
+    }
+
+    if (its_port >= MIN_PORT && its_port <= MAX_PORT) {
+        return;
+    }
+
+    // logging must not clobber the errno seen by the caller
+    const int its_errno = errno;
+    std::stringstream its_payload;
+    if (_buf) {
+        const auto* its_bytes = static_cast<const uint8_t*>(_buf);
+        const size_t its_logged = std::min(static_cast<size_t>(_len), MAX_LOGGED_PAYLOAD_BYTES);
+        its_payload << std::hex << std::setfill('0');
+        for (size_t i = 0; i < its_logged; ++i) {
+            its_payload << std::setw(2) << static_cast<int>(its_bytes[i]) << ' ';
+        }
+    }
+    VSOMEIP_ERROR << "recvfrom(" << _fd << "): source port " << its_port << " of " << its_address
+                  << " is outside the configured remote port ranges, payload (" << std::dec << _len << " bytes"
+                  << (static_cast<size_t>(_len) > MAX_LOGGED_PAYLOAD_BYTES ? ", truncated" : "") << "): " << its_payload.str();
+    errno = its_errno;
+}
 
 /*
  * These definitions MUST remain in the global namespace.
@@ -85,6 +128,8 @@ ssize_t __wrap_recvfrom(int sockfd, void* buf, size_t len, int flags, struct soc
     ssize_t ret = __real_recvfrom(sockfd, buf, len, flags, src_addr, addrlen);
     if (ret == -1 && errno == EBADF) {
         react(sockfd, "recvfrom", errno);
+    } else if (ret >= 0) {
+        check_source_port(sockfd, buf, ret, src_addr, addrlen);
     }
 
     return ret;
