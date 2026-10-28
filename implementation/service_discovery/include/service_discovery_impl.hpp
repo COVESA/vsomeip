@@ -99,7 +99,15 @@ public:
 
     void remove_remote_offer_type_by_ip(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) override;
 
+    void set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable, bool _enable) override;
+    void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) override;
+    configuration::sd_acceptance_rules_t get_sd_acceptance_rules() const override;
+
 private:
+    bool is_protected_device_unlocked(const boost::asio::ip::address& _address) const;
+    bool is_protected_port_unlocked(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
+    bool is_secure_port_unlocked(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
+
     std::pair<session_t, bool> get_session(const boost::asio::ip::address& _address);
     void increment_session(const boost::asio::ip::address& _address);
 
@@ -409,6 +417,11 @@ private:
     reboot_notification_handler_t reboot_notification_handler_;
     sd_acceptance_handler_t sd_acceptance_handler_;
 
+    // SD acceptance rules: seeded from the configuration, changed by the application at runtime.
+    configuration::sd_acceptance_rules_t sd_acceptance_rules_;
+    // Addresses whose rules are enforced.
+    std::set<boost::asio::ip::address> sd_acceptance_rules_active_;
+
     std::mutex offer_mutex_;
 
     boost::asio::steady_timer suspend_stop_offer_watchdog_;
@@ -430,7 +443,7 @@ private:
     // Tracks from which network hosts we have received messages.
     observer observed_hosts_;
 
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
 };
 
 } // namespace sd

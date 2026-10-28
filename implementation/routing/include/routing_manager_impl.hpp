@@ -201,6 +201,11 @@ public:
     void register_routing_state_handler(const routing_state_handler_t& _handler);
     void sd_acceptance_enabled(const boost::asio::ip::address& _address, const port_range_t& _range, bool _reliable);
 
+    // SD acceptance rules, without effect if service discovery is disabled
+    void set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable, bool _enable) const;
+    void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) const;
+    configuration::sd_acceptance_rules_t get_sd_acceptance_rules() const;
+
 private:
     /// An expired remote offer, with the remote port it was reachable through and the client endpoints it was used by.
     struct expired_offer_t {

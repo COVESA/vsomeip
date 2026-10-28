@@ -236,15 +236,7 @@ public:
     uint32_t get_max_tcp_restart_aborts() const;
     uint32_t get_max_tcp_connect_time() const;
 
-    bool is_protected_device(const boost::asio::ip::address& _address) const;
-    bool is_protected_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
-    bool is_secure_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
-
-    void set_sd_acceptance_rule(const boost::asio::ip::address& _address, port_range_t _port_range, port_type_e _type,
-                                const std::string& _path, bool _reliable, bool _enable, bool _default);
-    void set_sd_acceptance_rules(const sd_acceptance_rules_t& _rules, bool _enable);
-    sd_acceptance_rules_t get_sd_acceptance_rules();
-    void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable);
+    const sd_acceptance_rules_t& get_sd_acceptance_rules() const;
 
     bool is_secure_service(service_t _service, instance_t _instance) const;
 
@@ -598,9 +590,7 @@ protected:
     uint32_t tcp_restart_aborts_max_;
     uint32_t tcp_connect_time_max_;
 
-    mutable std::mutex sd_acceptance_required_ips_mutex_;
     sd_acceptance_rules_t sd_acceptance_rules_;
-    std::set<boost::asio::ip::address> sd_acceptance_rules_active_;
 
     int udp_receive_buffer_size_;
 

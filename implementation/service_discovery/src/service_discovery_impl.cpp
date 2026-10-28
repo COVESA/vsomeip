@@ -117,6 +117,8 @@ void service_discovery_impl::init() {
     if (offers_watchdog_time_ != std::chrono::milliseconds::zero()) {
         VSOMEIP_INFO << "Service Discovery Offer watchdog enabled.";
     }
+
+    sd_acceptance_rules_ = configuration_->get_sd_acceptance_rules();
 }
 
 void service_discovery_impl::start(const versioned_services_t& _offers, bool _start_offer_watchdog) {
@@ -1152,7 +1154,7 @@ void service_discovery_impl::on_message(const byte_t* _data, length_t _length, c
                     its_sd_acceptance_handler = sd_acceptance_handler_;
                 }
                 if (its_sd_acceptance_handler) {
-                    accept_state.sd_acceptance_required_ = configuration_->is_protected_device(_sender);
+                    accept_state.sd_acceptance_required_ = is_protected_device_unlocked(_sender);
                     remote_info_t remote;
                     remote.first_ = ANY_PORT;
                     remote.last_ = ANY_PORT;
@@ -1378,9 +1380,8 @@ void service_discovery_impl::process_serviceentry(std::shared_ptr<serviceentry_i
         // Ignore StopOffer for secure services received on non-secure ports
         bool is_secure = configuration_->is_secure_service(its_service, its_instance);
         if (is_secure
-            && ((its_reliable_port != ILLEGAL_PORT && !configuration_->is_secure_port(its_reliable_address, its_reliable_port, true))
-                || (its_unreliable_port != ILLEGAL_PORT
-                    && !configuration_->is_secure_port(its_unreliable_address, its_unreliable_port, false)))) {
+            && ((its_reliable_port != ILLEGAL_PORT && !is_secure_port_unlocked(its_reliable_address, its_reliable_port, true))
+                || (its_unreliable_port != ILLEGAL_PORT && !is_secure_port_unlocked(its_unreliable_address, its_unreliable_port, false)))) {
             VSOMEIP_WARNING_P << "Ignoring StopOffer of [" << hex4(its_service) << "." << hex4(its_instance)
                               << "] port: reliable=" << its_reliable_port << " unreliable=" << its_unreliable_port;
             return;
@@ -1447,8 +1448,8 @@ void service_discovery_impl::process_offerservice_serviceentry(service_t _servic
 
     bool is_secure = configuration_->is_secure_service(_service, _instance);
     if (is_secure
-        && ((_reliable_port != ILLEGAL_PORT && !configuration_->is_secure_port(_reliable_address, _reliable_port, true))
-            || (_unreliable_port != ILLEGAL_PORT && !configuration_->is_secure_port(_unreliable_address, _unreliable_port, false)))) {
+        && ((_reliable_port != ILLEGAL_PORT && !is_secure_port_unlocked(_reliable_address, _reliable_port, true))
+            || (_unreliable_port != ILLEGAL_PORT && !is_secure_port_unlocked(_unreliable_address, _unreliable_port, false)))) {
 
         VSOMEIP_ERROR_P << "Dropping offer of " << service_address_str() << ", bad secure-port range";
         return;
@@ -1460,8 +1461,8 @@ void service_discovery_impl::process_offerservice_serviceentry(service_t _servic
     // return if the registered sd_acceptance handler returned false
     // and for the provided port sd_acceptance is necessary
     if (_sd_ac_state.sd_acceptance_required_ && !_sd_ac_state.accept_entries_
-        && (configuration_->is_protected_port(_unreliable_address, _unreliable_port, false)
-            || configuration_->is_protected_port(_reliable_address, _reliable_port, true))) {
+        && (is_protected_port_unlocked(_unreliable_address, _unreliable_port, false)
+            || is_protected_port_unlocked(_reliable_address, _reliable_port, true))) {
         VSOMEIP_WARNING << "sdi::process_offerservice_serviceentry: Dropping offer of " << service_address_str() << " @ "
                         << (_reliable_port != ILLEGAL_PORT ? _reliable_address.to_string() : _unreliable_address.to_string())
                         << " due to no-acceptance";
@@ -2201,11 +2202,11 @@ void service_discovery_impl::handle_eventgroup_subscription(
     if (_ttl > 0 && _sd_ac_state.sd_acceptance_required_) {
         bool insert_nack(false);
         if (_first_port != ILLEGAL_PORT && !_sd_ac_state.accept_entries_
-            && configuration_->is_protected_port(_first_address, _first_port, _is_first_reliable)) {
+            && is_protected_port_unlocked(_first_address, _first_port, _is_first_reliable)) {
             insert_nack = true;
         }
         if (!insert_nack && _second_port != ILLEGAL_PORT && !_sd_ac_state.accept_entries_
-            && configuration_->is_protected_port(_second_address, _second_port, _is_second_reliable)) {
+            && is_protected_port_unlocked(_second_address, _second_port, _is_second_reliable)) {
             insert_nack = true;
         }
         if (insert_nack) {
@@ -3370,6 +3371,120 @@ void service_discovery_impl::register_sd_acceptance_handler(const sd_acceptance_
 void service_discovery_impl::register_reboot_notification_handler(const reboot_notification_handler_t& _handler) {
     std::scoped_lock its_lock(handlers_mutex_);
     reboot_notification_handler_ = _handler;
+}
+
+void service_discovery_impl::set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable,
+                                                    bool _enable) {
+    const auto its_optional_default = get_default_sd_acceptance_optional_ports();
+    const auto its_secure_default = get_default_sd_acceptance_secure_ports();
+    const char* its_protocol = _reliable ? "tcp" : "udp";
+
+    std::scoped_lock its_lock(mutex_);
+
+    auto found_address = sd_acceptance_rules_.find(_address);
+    if (found_address == sd_acceptance_rules_.end()) {
+        if (!_enable) {
+            return;
+        }
+        found_address = sd_acceptance_rules_.try_emplace(_address).first;
+    }
+
+    auto& its_rule = found_address->second;
+    its_rule.paths_.insert(_path);
+
+    auto& its_transport = its_rule.ports(_reliable);
+    if (!its_transport) {
+        if (_enable) {
+            its_transport = sd_acceptance_ports_t{its_optional_default, its_secure_default};
+            sd_acceptance_rules_active_.insert(_address);
+            VSOMEIP_INFO_P << _address << "[" << _path << "]:" << its_protocol << ": using default ranges " << its_optional_default << " "
+                           << its_secure_default;
+        }
+        return;
+    }
+
+    auto& [its_optional, its_secure] = *its_transport;
+    if (_enable) {
+        // Only add the default ranges if no others are configured
+        if (its_optional.empty() && its_secure.empty()) {
+            its_optional += its_optional_default;
+            its_secure += its_secure_default;
+            sd_acceptance_rules_active_.insert(_address);
+            VSOMEIP_INFO_P << _address << "[" << _path << "]:" << its_protocol << ": using default ranges " << its_optional << " "
+                           << its_secure;
+        } else {
+            VSOMEIP_INFO_P << _address << "[" << _path << "]:" << its_protocol << ": using configured ranges " << its_optional << " "
+                           << its_secure;
+        }
+    } else {
+        its_optional -= its_optional_default;
+        its_secure -= its_secure_default;
+        if (its_optional.empty() && its_secure.empty()) {
+            its_transport.reset();
+            if (its_rule.empty()) { // no more rules for the address
+                sd_acceptance_rules_.erase(found_address);
+                sd_acceptance_rules_active_.erase(_address);
+            }
+        }
+    }
+}
+
+void service_discovery_impl::set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) {
+    std::scoped_lock its_lock(mutex_);
+    if (_enable) {
+        sd_acceptance_rules_active_.insert(_address);
+    } else {
+        sd_acceptance_rules_active_.erase(_address);
+    }
+}
+
+configuration::sd_acceptance_rules_t service_discovery_impl::get_sd_acceptance_rules() const {
+    std::scoped_lock its_lock(mutex_);
+    return sd_acceptance_rules_;
+}
+
+bool service_discovery_impl::is_protected_device_unlocked(const boost::asio::ip::address& _address) const {
+    return sd_acceptance_rules_active_.find(_address) != sd_acceptance_rules_active_.end();
+}
+
+// Port is either semi-secure (optional) or secure
+bool service_discovery_impl::is_protected_port_unlocked(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const {
+
+    bool is_required(is_protected_device_unlocked(_address));
+
+    if (!is_required) {
+        return false;
+    }
+
+    const auto found_address = sd_acceptance_rules_.find(_address);
+    if (found_address != sd_acceptance_rules_.end()) {
+        if (const auto& its_transport = found_address->second.ports(_reliable)) {
+            const auto its_range = boost::icl::interval<uint16_t>::closed(_port, _port);
+
+            bool is_optional = (its_transport->optional_.find(its_range) != its_transport->optional_.end());
+
+            bool is_secure = (its_transport->secure_.find(its_range) != its_transport->secure_.end());
+
+            is_required = is_optional || is_secure;
+        }
+    }
+
+    return is_required;
+}
+
+bool service_discovery_impl::is_secure_port_unlocked(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const {
+
+    bool is_secure(false);
+
+    const auto found_address = sd_acceptance_rules_.find(_address);
+    if (found_address != sd_acceptance_rules_.end()) {
+        if (const auto& its_transport = found_address->second.ports(_reliable)) {
+            const auto its_range = boost::icl::interval<uint16_t>::closed(_port, _port);
+            return (its_transport->secure_.find(its_range) != its_transport->secure_.end());
+        }
+    }
+
+    return is_secure;
 }
 
 reliability_type_e service_discovery_impl::get_eventgroup_reliability(service_t _service, instance_t _instance, eventgroup_t _eventgroup,

@@ -9,7 +9,6 @@
 #include <iomanip>
 #include <iostream>
 
-#include <boost/algorithm/string/join.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/exception/diagnostic_information.hpp>
@@ -1836,49 +1835,10 @@ void application_impl::set_sd_acceptance_required(const remote_info_t& _remote) 
 }
 
 application::sd_acceptance_map_type_t application_impl::get_sd_acceptance_required() {
-
-    sd_acceptance_map_type_t its_ret;
-
-    if (is_routing()) {
-        for (const auto& e : configuration_->get_sd_acceptance_rules()) {
-            remote_info_t its_remote_info;
-            its_remote_info.ip_.is_v4_ = e.first.is_v4();
-            if (its_remote_info.ip_.is_v4_) {
-                its_remote_info.ip_.address_.v4_ = e.first.to_v4().to_bytes();
-            } else {
-                its_remote_info.ip_.address_.v6_ = e.first.to_v6().to_bytes();
-            }
-            for (const auto& reliability : e.second.second) {
-                its_remote_info.is_reliable_ = reliability.first;
-                for (const auto& port_range : reliability.second.first) {
-                    if (port_range.lower() == port_range.upper()) {
-                        its_remote_info.first_ = port_range.lower();
-                        its_remote_info.last_ = port_range.lower();
-                        its_remote_info.is_range_ = false;
-                    } else {
-                        its_remote_info.first_ = port_range.lower();
-                        its_remote_info.last_ = port_range.upper();
-                        its_remote_info.is_range_ = true;
-                    }
-                    its_ret[its_remote_info] = boost::algorithm::join(e.second.first, ",");
-                }
-                for (const auto& port_range : reliability.second.second) {
-                    if (port_range.lower() == port_range.upper()) {
-                        its_remote_info.first_ = port_range.lower();
-                        its_remote_info.last_ = port_range.lower();
-                        its_remote_info.is_range_ = false;
-                    } else {
-                        its_remote_info.first_ = port_range.lower();
-                        its_remote_info.last_ = port_range.upper();
-                        its_remote_info.is_range_ = true;
-                    }
-                    its_ret[its_remote_info] = boost::algorithm::join(e.second.first, ",");
-                }
-            }
-        }
+    if (!routing_app_) {
+        return {};
     }
-
-    return its_ret;
+    return routing_app_->get_sd_acceptance_required();
 }
 
 void application_impl::register_routing_ready_handler(const routing_ready_handler_t& _handler) {

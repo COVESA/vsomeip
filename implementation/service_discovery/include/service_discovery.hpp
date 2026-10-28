@@ -10,13 +10,13 @@
 #include <vsomeip/primitive_types.hpp>
 #include <vsomeip/enumeration_types.hpp>
 #include <vsomeip/handler.hpp>
+#include "../../configuration/include/configuration.hpp"
 #include "../../routing/include/serviceinfo.hpp"
 #include "../../endpoints/include/boardnet_endpoint.hpp"
 #include "../include/service_discovery_host.hpp"
 
 namespace vsomeip_v3 {
 
-class configuration;
 class eventgroupinfo;
 
 namespace sd {
@@ -78,6 +78,17 @@ public:
     virtual void register_sd_acceptance_handler(const sd_acceptance_handler_t& _handler) = 0;
     virtual void register_reboot_notification_handler(const reboot_notification_handler_t& _handler) = 0;
     virtual void remove_remote_offer_type_by_ip(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) = 0;
+
+    /**
+     * @brief Adds (`_enable`) or removes the default SD acceptance port ranges of `_address`
+     *
+     * Adding keeps the ranges configured for the transport, if any. `_path` is recorded as activation file path.
+     */
+    virtual void set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable,
+                                        bool _enable) = 0;
+    /// Enables or disables the SD acceptance rules of `_address`, without changing them.
+    virtual void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) = 0;
+    virtual configuration::sd_acceptance_rules_t get_sd_acceptance_rules() const = 0;
 };
 
 } // namespace sd

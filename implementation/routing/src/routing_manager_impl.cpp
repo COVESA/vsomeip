@@ -3175,6 +3175,26 @@ void routing_manager_impl::sd_acceptance_enabled(const boost::asio::ip::address&
     forget_expired_offers(its_expired_offers, _address, _range, _reliable);
 }
 
+void routing_manager_impl::set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable,
+                                                  bool _enable) const {
+    if (discovery_) {
+        discovery_->set_sd_acceptance_rule(_address, _path, _reliable, _enable);
+    }
+}
+
+void routing_manager_impl::set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) const {
+    if (discovery_) {
+        discovery_->set_sd_acceptance_rules_active(_address, _enable);
+    }
+}
+
+configuration::sd_acceptance_rules_t routing_manager_impl::get_sd_acceptance_rules() const {
+    if (discovery_) {
+        return discovery_->get_sd_acceptance_rules();
+    }
+    return {};
+}
+
 void routing_manager_impl::memory_log_timer_cbk(boost::system::error_code const& _error) {
     if (_error) {
         return;

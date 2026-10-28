@@ -3969,11 +3969,8 @@ void configuration_impl::load_acceptances(const configuration_element& _element)
 void configuration_impl::load_acceptance_data(const boost::property_tree::ptree& _tree) {
     std::stringstream its_converter;
     try {
-        std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-
         boost::asio::ip::address its_address;
-        std::set<std::string> its_paths;
-        std::map<bool, std::pair<boost::icl::interval_set<uint16_t>, boost::icl::interval_set<uint16_t>>> its_ports;
+        sd_acceptance_rule_t its_rule;
         bool has_optional, has_secure, is_reliable;
 
         for (auto i = _tree.begin(); i != _tree.end(); ++i) {
@@ -3984,11 +3981,15 @@ void configuration_impl::load_acceptance_data(const boost::property_tree::ptree&
             if (its_key == "address") {
                 its_address = boost::asio::ip::make_address(its_value);
             } else if (its_key == "path") {
-                load_activation_file_path(its_paths, i->second);
+                load_activation_file_path(its_rule.paths_, i->second);
             } else if (its_key == "reliable" || its_key == "unreliable") {
 
                 is_reliable = (its_key == "reliable");
                 has_optional = has_secure = false;
+                auto& its_transport = its_rule.ports(is_reliable);
+                if (!its_transport) {
+                    its_transport.emplace();
+                }
 
                 for (const auto& p : i->second) {
                     if (p.second.size()) { // range
@@ -4026,14 +4027,12 @@ void configuration_impl::load_acceptance_data(const boost::property_tree::ptree&
                             if (its_type == port_type_e::PT_OPTIONAL) {
                                 has_optional = true;
                                 if (its_first != 0 && its_last != 0) {
-                                    its_ports.operator[](is_reliable)
-                                            .first.insert(boost::icl::interval<uint16_t>::closed(its_first, its_last));
+                                    its_transport->optional_.insert(boost::icl::interval<uint16_t>::closed(its_first, its_last));
                                 }
                             } else {
                                 has_secure = true;
                                 if (its_first != 0 && its_last != 0) {
-                                    its_ports.operator[](is_reliable)
-                                            .second.insert(boost::icl::interval<uint16_t>::closed(its_first, its_last));
+                                    its_transport->secure_.insert(boost::icl::interval<uint16_t>::closed(its_first, its_last));
                                 }
                             }
                         }
@@ -4042,24 +4041,12 @@ void configuration_impl::load_acceptance_data(const boost::property_tree::ptree&
 
                 // If optional was not set, use default!
                 if (!has_optional) {
-                    const auto its_optional_client = boost::icl::interval<uint16_t>::closed(30491, 30499);
-                    const auto its_optional_client_spare = boost::icl::interval<uint16_t>::closed(30898, 30998);
-                    const auto its_optional_server = boost::icl::interval<uint16_t>::closed(30501, 30599);
-
-                    its_ports.operator[](is_reliable).first.insert(its_optional_client);
-                    its_ports.operator[](is_reliable).first.insert(its_optional_client_spare);
-                    its_ports.operator[](is_reliable).first.insert(its_optional_server);
+                    its_transport->optional_ += get_default_sd_acceptance_optional_ports();
                 }
 
                 // If secure was not set, use default!
                 if (!has_secure) {
-                    const auto its_secure_client = boost::icl::interval<uint16_t>::closed(32491, 32499);
-                    const auto its_secure_client_spare = boost::icl::interval<uint16_t>::closed(32898, 32998);
-                    const auto its_secure_server = boost::icl::interval<uint16_t>::closed(32501, 32599);
-
-                    its_ports.operator[](is_reliable).second.insert(its_secure_client);
-                    its_ports.operator[](is_reliable).second.insert(its_secure_client_spare);
-                    its_ports.operator[](is_reliable).second.insert(its_secure_server);
+                    its_transport->secure_ += get_default_sd_acceptance_secure_ports();
                 }
             }
         }
@@ -4067,16 +4054,14 @@ void configuration_impl::load_acceptance_data(const boost::property_tree::ptree&
         if (!its_address.is_unspecified()) {
             auto find_sd_acceptance_rule = sd_acceptance_rules_.find(its_address);
             if (find_sd_acceptance_rule != sd_acceptance_rules_.end()) {
-                if (find_sd_acceptance_rule->second.second == its_ports) {
-                    for (const auto& p : its_paths) {
-                        find_sd_acceptance_rule->second.first.insert(p);
-                    }
+                if (find_sd_acceptance_rule->second.has_same_ports(its_rule)) {
+                    find_sd_acceptance_rule->second.paths_.insert(its_rule.paths_.begin(), its_rule.paths_.end());
                 } else {
                     VSOMEIP_ERROR_P << "Detected inconsistent acceptance rules. Multiple entries share the IP address but define different "
                                     << "[semi-] secure ports";
                 }
             } else {
-                sd_acceptance_rules_[its_address] = std::make_pair(its_paths, its_ports);
+                sd_acceptance_rules_[its_address] = std::move(its_rule);
             }
         }
     } catch (...) {
@@ -4475,180 +4460,8 @@ uint32_t configuration_impl::get_max_tcp_connect_time() const {
     return tcp_connect_time_max_;
 }
 
-bool configuration_impl::is_protected_device(const boost::asio::ip::address& _address) const {
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-    return (sd_acceptance_rules_active_.count(_address) > 0);
-}
-
-bool configuration_impl::is_protected_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const {
-
-    bool is_required(is_protected_device(_address));
-
-    if (!is_required) {
-        return false;
-    }
-
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-    const auto found_address = sd_acceptance_rules_.find(_address);
-    if (found_address != sd_acceptance_rules_.end()) {
-        const auto found_reliability = found_address->second.second.find(_reliable);
-        if (found_reliability != found_address->second.second.end()) {
-            const auto its_range = boost::icl::interval<uint16_t>::closed(_port, _port);
-
-            bool is_optional = (found_reliability->second.first.find(its_range) != found_reliability->second.first.end());
-
-            bool is_secure = (found_reliability->second.second.find(its_range) != found_reliability->second.second.end());
-
-            is_required = is_optional || is_secure;
-        }
-    }
-
-    return is_required;
-}
-
-bool configuration_impl::is_secure_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const {
-
-    bool is_secure(false);
-
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-    const auto found_address = sd_acceptance_rules_.find(_address);
-    if (found_address != sd_acceptance_rules_.end()) {
-        const auto found_reliability = found_address->second.second.find(_reliable);
-        if (found_reliability != found_address->second.second.end()) {
-            const auto its_range = boost::icl::interval<uint16_t>::closed(_port, _port);
-            return (found_reliability->second.second.find(its_range) != found_reliability->second.second.end());
-        }
-    }
-
-    return is_secure;
-}
-
-void configuration_impl::set_sd_acceptance_rule(const boost::asio::ip::address& _address, port_range_t _port_range, port_type_e _type,
-                                                const std::string& _path, bool _reliable, bool _enable, bool _default) {
-
-    (void)_port_range;
-    (void)_type;
-
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-
-    const auto its_optional_client = boost::icl::interval<uint16_t>::closed(30491, 30499);
-    const auto its_optional_client_spare = boost::icl::interval<uint16_t>::closed(30898, 30998);
-    const auto its_optional_server = boost::icl::interval<uint16_t>::closed(30501, 30599);
-
-    const auto its_secure_client = boost::icl::interval<uint16_t>::closed(32491, 32499);
-    const auto its_secure_client_spare = boost::icl::interval<uint16_t>::closed(32898, 32998);
-    const auto its_secure_server = boost::icl::interval<uint16_t>::closed(32501, 32599);
-
-    const bool rules_active = (sd_acceptance_rules_active_.count(_address) > 0);
-
-    const auto found_address = sd_acceptance_rules_.find(_address);
-    if (found_address != sd_acceptance_rules_.end()) {
-        found_address->second.first.insert(_path);
-
-        const auto found_reliability = found_address->second.second.find(_reliable);
-        if (found_reliability != found_address->second.second.end()) {
-            if (_enable) {
-                // only insert full range interval if there are no other intervals
-                // configured
-                if (!_default || (found_reliability->second.first.empty() && found_reliability->second.second.empty())) {
-                    found_reliability->second.first.add(its_optional_client);
-                    found_reliability->second.first.add(its_optional_client_spare);
-                    found_reliability->second.first.add(its_optional_server);
-                    found_reliability->second.second.add(its_secure_client);
-                    found_reliability->second.second.add(its_secure_client_spare);
-                    found_reliability->second.second.add(its_secure_server);
-                    if (!rules_active) {
-                        sd_acceptance_rules_active_.insert(_address);
-                    }
-                    VSOMEIP_INFO << "ipsec:acceptance:" << _address << "[" << _path << "]:" << (_reliable ? "tcp" : "udp")
-                                 << ": using default ranges " << found_reliability->second.first << " " << found_reliability->second.second;
-                } else {
-                    VSOMEIP_INFO << "ipsec:acceptance:" << _address << "[" << _path << "]:" << (_reliable ? "tcp" : "udp")
-                                 << ": using configured ranges " << found_reliability->second.first << " "
-                                 << found_reliability->second.second;
-                }
-            } else {
-                found_reliability->second.first.erase(its_optional_client);
-                found_reliability->second.first.erase(its_optional_client_spare);
-                found_reliability->second.first.erase(its_optional_server);
-                found_reliability->second.second.erase(its_secure_client);
-                found_reliability->second.second.erase(its_secure_client_spare);
-                found_reliability->second.second.erase(its_secure_server);
-                if (found_reliability->second.first.empty() && found_reliability->second.second.empty()) {
-                    found_address->second.second.erase(found_reliability);
-                    if (found_address->second.second.empty()) {
-                        sd_acceptance_rules_.erase(found_address);
-                        if (rules_active) { // no more rules for IP present
-                            sd_acceptance_rules_active_.erase(_address);
-                        }
-                    }
-                }
-            }
-        } else if (_enable) {
-            boost::icl::interval_set<uint16_t> its_optional_default;
-            its_optional_default.add(its_optional_client);
-            its_optional_default.add(its_optional_client_spare);
-            its_optional_default.add(its_optional_server);
-            boost::icl::interval_set<uint16_t> its_secure_default;
-            its_secure_default.add(its_secure_client);
-            its_secure_default.add(its_secure_client_spare);
-            its_secure_default.add(its_secure_server);
-
-            found_address->second.second.emplace(std::make_pair(_reliable, std::make_pair(its_optional_default, its_secure_default)));
-            if (!rules_active) {
-                sd_acceptance_rules_active_.insert(_address);
-            }
-
-            const auto found_reliability_inner = found_address->second.second.find(_reliable);
-            VSOMEIP_INFO << "ipsec:acceptance:" << _address << "[" << _path << "]:" << (_reliable ? "tcp" : "udp")
-                         << ": using default ranges " << found_reliability_inner->second.first << " "
-                         << found_reliability_inner->second.second;
-        }
-    } else if (_enable) {
-        boost::icl::interval_set<uint16_t> its_optional_default;
-        its_optional_default.add(its_optional_client);
-        its_optional_default.add(its_optional_client_spare);
-        its_optional_default.add(its_optional_server);
-        boost::icl::interval_set<uint16_t> its_secure_default;
-        its_secure_default.add(its_secure_client);
-        its_secure_default.add(its_secure_client_spare);
-        its_secure_default.add(its_secure_server);
-
-        std::set<std::string> its_path;
-        its_path.insert(_path);
-
-        sd_acceptance_rules_.emplace(std::make_pair(
-                _address,
-                std::make_pair(its_path,
-                               std::map<bool, std::pair<boost::icl::interval_set<uint16_t>, boost::icl::interval_set<uint16_t>>>(
-                                       {{_reliable, std::make_pair(its_optional_default, its_secure_default)}}))));
-        if (!rules_active) {
-            sd_acceptance_rules_active_.insert(_address);
-        }
-
-        const auto found_address_inner = sd_acceptance_rules_.find(_address);
-        if (found_address_inner != sd_acceptance_rules_.end()) {
-            const auto found_reliability_inner = found_address_inner->second.second.find(_reliable);
-            if (found_reliability_inner != found_address_inner->second.second.end()) {
-                VSOMEIP_INFO << "ipsec:acceptance:" << _address << ":" << (_reliable ? "tcp" : "udp") << ": using default ranges "
-                             << found_reliability_inner->second.first << " " << found_reliability_inner->second.second;
-            }
-        }
-    }
-}
-
-configuration::sd_acceptance_rules_t configuration_impl::get_sd_acceptance_rules() {
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
+const configuration::sd_acceptance_rules_t& configuration_impl::get_sd_acceptance_rules() const {
     return sd_acceptance_rules_;
-}
-
-void configuration_impl::set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) {
-    std::scoped_lock its_lock(sd_acceptance_required_ips_mutex_);
-    if (_enable) {
-        sd_acceptance_rules_active_.insert(_address);
-    } else {
-        sd_acceptance_rules_active_.erase(_address);
-    }
 }
 
 bool configuration_impl::is_secure_service(service_t _service, instance_t _instance) const {
