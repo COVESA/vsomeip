@@ -1825,6 +1825,9 @@ void routing_manager_impl::del_routing_info_unlocked(service_t _service, instanc
         for (const auto& its_key : its_invalid) {
             remote_subscription_state_.erase(its_key);
         }
+
+        // service removal must be atomic with subscriber clearing under event_registration_mutex_
+        clear_service_info(_service, _instance, _major);
     }
 
     for (const auto& e : its_events) {
@@ -1842,8 +1845,6 @@ void routing_manager_impl::del_routing_info_unlocked(service_t _service, instanc
     }
 
     ep_mgr_impl_->clear_multicast_endpoints(_service, _instance, _major);
-
-    clear_service_info(_service, _instance, _major);
 
     // For expired services using only unreliable endpoints that have never been created before
     if (!_has_reliable && !_has_unreliable) {
