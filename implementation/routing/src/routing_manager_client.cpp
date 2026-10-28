@@ -1376,26 +1376,6 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
         }
         return;
     }
-    case protocol::id_e::RESEND_PROVIDED_EVENTS_ID: {
-        if (pending_remote_offer_id_t its_remote_offer_id;
-            protocol::deserialize(its_remote_offer_id, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
-            resend_provided_event_registrations();
-
-            std::scoped_lock lock{mutex_};
-            if (sender_) {
-                if (sender_->send(protocol::create_resend_provided_events_cmd(state_machine_->client(), its_remote_offer_id))) {
-                    VSOMEIP_INFO << "RESEND_PROVIDED_EVENTS(" << hex4(its_client) << ")";
-                } else {
-                    VSOMEIP_ERROR_P << "Failed to send RESEND_PROVIDED_EVENTS for client 0x" << hex4(its_client);
-                }
-            } else {
-                VSOMEIP_WARNING_P << "Failed due to a missing sender";
-            }
-        } else {
-            VSOMEIP_ERROR_P << "Resend provided events command deserialization failed, memory: " << utility::dump(_data, _size);
-        }
-        return;
-    }
 #ifndef VSOMEIP_DISABLE_SECURITY
     case protocol::id_e::UPDATE_SECURITY_POLICY_INT_ID:
         is_internal_policy_update = true;
@@ -2190,26 +2170,6 @@ void routing_manager_client::send_get_offered_services_info(client_t _client, of
         }
     } else {
         VSOMEIP_ERROR_P << "Failed due to a missing sender";
-    }
-}
-
-void routing_manager_client::resend_provided_event_registrations() {
-    std::scoped_lock its_lock(provider_mutex_);
-    std::scoped_lock inner_lock(mutex_);
-    client_t const its_client = state_machine_->client();
-    for (protocol::register_event_data const& reg : provided_event_registrations_) {
-        // As in send_pending_commands(): an unresolved major means the service is not offered yet.
-        if (awaits_major(reg)) {
-            continue;
-        }
-        if (send_event_registrations(its_client, std::span{&reg, 1}, inner_lock)) {
-            VSOMEIP_INFO << "REGISTER EVENT(" << hex4(its_client) << "): [" << event_key{reg.service_key_, reg.event_}
-                         << ":is_provider=" << std::boolalpha << reg.is_provided_ << ":eventgroups={" << hex4_list(reg.eventgroups_)
-                         << "}]";
-        } else {
-            VSOMEIP_ERROR_P << "Failed to resend the event registration [" << event_key{reg.service_key_, reg.event_}
-                            << ":is_provider=" << std::boolalpha << reg.is_provided_ << "]";
-        }
     }
 }
 

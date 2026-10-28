@@ -86,9 +86,6 @@ public:
     void lazy_load_security(const std::string& _client_host, policy_manager_impl& _pm) const;
     void load_security_policies(policy_manager_impl& _pm) const;
 #endif // !VSOMEIP_DISABLE_SECURITY
-    bool remote_offer_info_add(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-    bool remote_offer_info_remove(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled,
-                                  bool* _still_offered_remote);
 
     const std::string& get_network() const;
 

@@ -816,8 +816,8 @@ local_endpoint::send<protocol::single_field_command_data<offer_type_e>>(protocol
                                                                         std::shared_ptr<trace::connector_impl> const&);
 template bool local_endpoint::send<protocol::assign_client_ack_command_data>(protocol::assign_client_ack_command_data const&,
                                                                              std::shared_ptr<trace::connector_impl> const&);
-template bool local_endpoint::send<protocol::single_field_command_data<pending_remote_offer_id_t>>(
-        protocol::single_field_command_data<pending_remote_offer_id_t> const&, std::shared_ptr<trace::connector_impl> const&);
+template bool local_endpoint::send<protocol::single_field_command_data<uint32_t>>(protocol::single_field_command_data<uint32_t> const&,
+                                                                                  std::shared_ptr<trace::connector_impl> const&);
 
 template bool local_endpoint::send<protocol::register_events_command_data>(protocol::register_events_command_data const&,
                                                                            std::shared_ptr<trace::connector_impl> const&);

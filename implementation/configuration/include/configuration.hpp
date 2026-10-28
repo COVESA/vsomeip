@@ -74,10 +74,6 @@ public:
      */
     virtual void load_security_policies(policy_manager_impl& _pm) const = 0;
 #endif // !VSOMEIP_DISABLE_SECURITY
-    virtual bool remote_offer_info_add(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                       bool _magic_cookies_enabled) = 0;
-    virtual bool remote_offer_info_remove(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                          bool _magic_cookies_enabled, bool* _still_offered_remote) = 0;
 
     virtual const std::string& get_network() const = 0;
 

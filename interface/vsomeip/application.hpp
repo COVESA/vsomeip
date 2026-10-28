@@ -867,12 +867,7 @@ public:
      * \brief Update service configuration to offer a local service on the
      *        network as well
      *
-     *  This function is intended to take the necessary information to offer a
-     *  service remotely if it was offered only locally beforehand.
-     *  Precondition: The service must already be offered locally before
-     *  calling this method.
-     *  This function only has an effect if called on an application acting as
-     *  routing manager.
+     *  Not supported: always returns false and has no effect.
      *
      * \param _service Service identifier
      * \param _instance Instance identifier
@@ -880,6 +875,7 @@ public:
      * \param _reliable Offer via TCP or UDP
      * \param _magic_cookies_enabled Flag to enable magic cookies
      * \param _offer Offer the service or stop offering it remotely
+     * \return Always false
      */
     virtual bool update_service_configuration(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
                                               bool _magic_cookies_enabled, bool _offer) = 0;

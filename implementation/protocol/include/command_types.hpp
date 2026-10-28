@@ -523,10 +523,6 @@ inline auto create_offered_services_request_cmd(client_t _client, offer_type_e _
     return single_field_command_data<offer_type_e>::create(id_e::OFFERED_SERVICES_REQUEST_ID, _client, _offer_type);
 }
 
-inline auto create_resend_provided_events_cmd(client_t _client, pending_remote_offer_id_t _id) {
-    return single_field_command_data<pending_remote_offer_id_t>::create(id_e::RESEND_PROVIDED_EVENTS_ID, _client, _id);
-}
-
 inline auto create_assign_client_ack_cmd(client_t _client, client_t _assigned_id, session_t _session,
                                          std::vector<update_security_policy_view> _policies) {
     assign_client_ack_view payload{.assigned_ = _assigned_id, .session_ = _session, .policies_ = std::move(_policies)};

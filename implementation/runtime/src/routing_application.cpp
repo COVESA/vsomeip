@@ -62,16 +62,6 @@ void routing_application::set_routing_state(routing_state_internal_e _routing_st
     routing_->set_routing_state(_routing_state);
 }
 
-bool routing_application::update_service_configuration(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                                       bool _magic_cookies_enabled, bool _offer) const {
-    bool ret{false};
-    if (_offer) {
-        ret = routing_->offer_service_remotely(_service, _instance, _port, _reliable, _magic_cookies_enabled);
-    } else {
-        ret = routing_->stop_offer_service_remotely(_service, _instance, _port, _reliable, _magic_cookies_enabled);
-    }
-    return ret;
-}
 #ifndef VSOMEIP_DISABLE_SECURITY
 void routing_application::update_security_policy_configuration(uint32_t _uid, uint32_t _gid, ::std::shared_ptr<policy> _policy,
                                                                std::shared_ptr<payload> _payload,

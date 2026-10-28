@@ -641,15 +641,6 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
         break;
     }
 
-    case protocol::id_e::RESEND_PROVIDED_EVENTS_ID: {
-        if (pending_remote_offer_id_t its_resend_command_data;
-            protocol::deserialize(its_resend_command_data, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
-            host_->on_resend_provided_events_response(its_resend_command_data);
-        } else {
-            VSOMEIP_ERROR_P << "Deserialization of resend provided events command failed, memory: " << utility::dump(_data, _size);
-        }
-        break;
-    }
 #ifndef VSOMEIP_DISABLE_SECURITY
     case protocol::id_e::UPDATE_SECURITY_POLICY_RESPONSE_ID: {
         if (uint32_t its_update_id; protocol::deserialize(its_update_id, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
@@ -1235,17 +1226,6 @@ void routing_manager_stub::handle_requests(const client_t _client, const std::se
     if (!its_entries.empty()) {
         send_client_routing_info(_client, std::move(its_entries));
     }
-}
-
-bool routing_manager_stub::send_provided_event_resend_request(client_t _client, pending_remote_offer_id_t _id) {
-
-    if (auto its_endpoint = find_local_routing_endpoint(_client); its_endpoint) {
-        return its_endpoint->send(protocol::create_resend_provided_events_cmd(VSOMEIP_ROUTING_CLIENT, _id));
-    } else {
-        VSOMEIP_WARNING_P << "Couldn't send provided event resend request to local client: 0x" << hex4(_client);
-    }
-
-    return false;
 }
 
 #ifndef VSOMEIP_DISABLE_SECURITY

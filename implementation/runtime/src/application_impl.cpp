@@ -1893,15 +1893,11 @@ void application_impl::register_routing_state_handler(const routing_state_handle
     }
 }
 
-bool application_impl::update_service_configuration(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                                    bool _magic_cookies_enabled, bool _offer) {
-    bool ret = false;
-    if (!routing_app_) {
-        VSOMEIP_ERROR_P << "only intended to be called by application acting as routing manager host";
-    } else {
-        ret = routing_app_->update_service_configuration(_service, _instance, _port, _reliable, _magic_cookies_enabled, _offer);
-    }
-    return ret;
+bool application_impl::update_service_configuration(service_t _service, instance_t _instance, [[maybe_unused]] uint16_t _port,
+                                                    [[maybe_unused]] bool _reliable, [[maybe_unused]] bool _magic_cookies_enabled,
+                                                    [[maybe_unused]] bool _offer) {
+    VSOMEIP_ERROR_P << "not supported, ignoring [" << hex4(_service) << "." << hex4(_instance) << "]";
+    return false;
 }
 
 void application_impl::update_security_policy_configuration(uint32_t _uid, uint32_t _gid, ::std::shared_ptr<policy> _policy,

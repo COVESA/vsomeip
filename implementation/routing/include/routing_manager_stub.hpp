@@ -85,8 +85,6 @@ public:
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
-    bool send_provided_event_resend_request(client_t _client, pending_remote_offer_id_t _id);
-
 #ifndef VSOMEIP_DISABLE_SECURITY
     bool update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                               const std::shared_ptr<payload>& _payload, const security_update_handler_t& _handler);

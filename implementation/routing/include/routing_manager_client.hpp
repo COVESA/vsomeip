@@ -232,7 +232,6 @@ private:
 
     bool send_request_services(std::span<protocol::service_data const> _requests, std::scoped_lock<std::mutex> const& _lock);
 
-    void resend_provided_event_registrations();
     void log_status();
     void log_version();
 #ifndef VSOMEIP_DISABLE_SECURITY

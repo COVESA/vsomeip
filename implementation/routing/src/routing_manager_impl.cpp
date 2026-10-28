@@ -118,7 +118,7 @@ routing_manager_impl::routing_manager_impl(routing_manager_host* _host, std::sha
     tc_(std::move(_trace_connector)), version_log_timer_(_host->get_io()), network_state_log_timer_(_host->get_io()),
     if_state_running_(false), sd_route_set_(false), routing_running_(false), routing_state_(configuration_->get_initial_routing_state()),
     status_log_timer_(_host->get_io()), memory_log_timer_(_host->get_io()),
-    ep_mgr_impl_(std::make_shared<endpoint_manager_impl>(this, io_, configuration_)), pending_remote_offer_id_(0),
+    ep_mgr_impl_(std::make_shared<endpoint_manager_impl>(this, io_, configuration_)),
     last_resume_(std::chrono::steady_clock::time_point::min()), statistics_log_timer_(_host->get_io()), ignored_statistics_counter_(0),
     stop_offer_graceful_timer_{_host->get_io()} {
 
@@ -1028,94 +1028,6 @@ void routing_manager_impl::notify_one(service_t _service, instance_t _instance, 
         VSOMEIP_WARNING << "Attempt to update the undefined event/field [" << hex4(_service) << "." << hex4(_instance) << "."
                         << hex4(_event) << "]";
     }
-}
-
-bool routing_manager_impl::offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                                  bool _magic_cookies_enabled) {
-    bool ret = true;
-    // TODO major version - router public API -> out of scope
-    if (!is_locally_available(_service, _instance, ANY_MAJOR)) {
-        VSOMEIP_ERROR_P << "Service [" << hex4(_service) << "." << hex4(_instance) << "] is not offered locally! Won't offer it remotely.";
-        ret = false;
-    } else {
-        // update service info in configuration
-        if (!configuration_->remote_offer_info_add(_service, _instance, _port, _reliable, _magic_cookies_enabled)) {
-            ret = false;
-        } else {
-            // trigger event registration again to create shadow events
-            const client_t its_offering_client = find_local_provider(_service, _instance, ANY_MAJOR);
-            if (its_offering_client == VSOMEIP_ROUTING_CLIENT) {
-                VSOMEIP_ERROR_P << "Didn't find offering client for service [" << hex4(_service) << "." << hex4(_instance) << "]";
-                ret = false;
-            } else {
-                if (!stub_->send_provided_event_resend_request(its_offering_client, pending_remote_offer_add(_service, _instance))) {
-                    VSOMEIP_ERROR_P << "Couldn't send event resend request to client " << get_client_info(its_offering_client)
-                                    << " providing service [" << hex4(_service) << "." << hex4(_instance) << "]";
-
-                    ret = false;
-                }
-            }
-        }
-    }
-    return ret;
-}
-
-bool routing_manager_impl::stop_offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                                       bool _magic_cookies_enabled) {
-    bool ret = true;
-    bool service_still_offered_remote(false);
-    // update service configuration
-    if (!configuration_->remote_offer_info_remove(_service, _instance, _port, _reliable, _magic_cookies_enabled,
-                                                  &service_still_offered_remote)) {
-        VSOMEIP_ERROR_P << "Couldn't remove remote offer info for service [" << hex4(_service) << "." << hex4(_instance)
-                        << "] from configuration";
-        ret = false;
-    }
-    // TODO major version - router public API -> out of scope
-    std::shared_ptr<serviceinfo> its_info = find_service(_service, _instance, ANY_MAJOR);
-    std::shared_ptr<boardnet_endpoint> its_server_endpoint;
-    if (its_info) {
-        its_server_endpoint = its_info->get_endpoint(_reliable);
-    }
-    // don't deregister events if the service is still offered remotely
-    if (!service_still_offered_remote) {
-        const client_t its_offering_client = find_local_provider(_service, _instance, ANY_MAJOR);
-        major_version_t its_major(0);
-        minor_version_t its_minor(0);
-        if (its_info) {
-            its_major = its_info->get_major();
-            its_minor = its_info->get_minor();
-        }
-        // unset payload and clear subscribers
-        stop_offer_service_base(its_offering_client, _service, _instance, its_major, its_minor);
-        // unregister events
-        for (const event_t its_event_id : find_events(_service, _instance, its_major)) {
-            unregister_shadow_event(its_offering_client, _service, _instance, its_major, its_event_id, true);
-        }
-        clear_targets_and_pending_sub_from_eventgroups(_service, _instance, its_major);
-
-        if (discovery_ && its_info) {
-            discovery_->stop_offer_service(its_info);
-            its_info->set_endpoint(nullptr, _reliable);
-            VSOMEIP_INFO_P << "Sending StopOffer to [" << hex4(_service) << "." << hex4(_instance) << "." << _port << "] with reliability ("
-                           << std::boolalpha << _reliable << ')';
-        }
-    } else {
-        // service is still partly offered
-        if (discovery_ && its_info) {
-            std::shared_ptr<serviceinfo> its_copied_info = std::make_shared<serviceinfo>(*its_info);
-            its_info->set_endpoint(nullptr, _reliable);
-            // ensure to not send StopOffer for endpoint on which the service is
-            // still offered
-            its_copied_info->set_endpoint(nullptr, !_reliable);
-            discovery_->stop_offer_service(its_copied_info);
-            VSOMEIP_INFO_P << "Only sending the StopOffer to [" << hex4(_service) << '.' << hex4(_instance) << ']' << " with reliability ("
-                           << std::boolalpha << !_reliable << ')' << " as the service is still partly offered!";
-        }
-    }
-
-    cleanup_server_endpoint(_service, its_server_endpoint);
-    return ret;
 }
 
 void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boardnet_endpoint* _receiver,
@@ -3160,45 +3072,6 @@ std::set<eventgroup_t> routing_manager_impl::get_subscribed_eventgroups(service_
     return its_eventgroups;
 }
 
-void routing_manager_impl::clear_targets_and_pending_sub_from_eventgroups(service_t _service, instance_t _instance,
-                                                                          major_version_t _major) {
-    std::vector<std::shared_ptr<event>> its_events;
-    {
-        std::scoped_lock its_lock{eventgroups_mutex_};
-        if (const auto found = eventgroups_.find(versioned_service_instance_t{_service, _instance, _major}); found != eventgroups_.end()) {
-            for (const auto& [eventgroup_id, eventgroup_info] : found->second) {
-                // As the service is gone, all subscriptions to its events
-                // do no longer exist and the last received payload is no
-                // longer valid.
-                for (auto& its_event : eventgroup_info->get_events()) {
-                    const auto its_subscribers = its_event->get_subscribers();
-                    for (const auto its_subscriber : its_subscribers) {
-                        its_event->remove_subscriber(eventgroup_id, its_subscriber);
-
-                        client_t its_client = VSOMEIP_ROUTING_CLIENT; // is_specific_endpoint_client(its_subscriber,
-                                                                      // _service, _instance);
-                        {
-                            std::scoped_lock its_lock_inner{remote_subscription_state_mutex_};
-                            const auto its_tuple = std::make_tuple(_service, _instance, _major, eventgroup_id, its_client);
-                            remote_subscription_state_.erase(its_tuple);
-                        }
-                        its_events.push_back(its_event);
-                    }
-                    // TODO dn: find out why this was commented out
-                    // eventgroup_info->clear_targets();
-                    // eventgroup_info->clear_pending_subscriptions();
-                }
-            }
-        }
-    }
-    for (const auto& e : its_events) {
-        if (e->is_set()) {
-            VSOMEIP_INFO_P << "Unsetting payload for [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(e->get_event()) << "]";
-        }
-        e->unset_payload(true);
-    }
-}
-
 void routing_manager_impl::call_sd_endpoint_connected(const boost::system::error_code& _error, service_t _service, instance_t _instance,
                                                       major_version_t _major, const std::shared_ptr<boardnet_endpoint>& _endpoint,
                                                       std::shared_ptr<boost::asio::steady_timer> _timer) {
@@ -3440,40 +3313,6 @@ void routing_manager_impl::cleanup_server_endpoint(service_t _service, const std
                 // Stop endpoint (close socket) to release its async_handlers!
                 _endpoint->stop(false);
             }
-        }
-    }
-}
-
-pending_remote_offer_id_t routing_manager_impl::pending_remote_offer_add(service_t _service, instance_t _instance) {
-    std::scoped_lock its_lock{pending_remote_offers_mutex_};
-    if (++pending_remote_offer_id_ == 0) {
-        pending_remote_offer_id_++;
-    }
-    pending_remote_offers_[pending_remote_offer_id_] = std::make_pair(_service, _instance);
-    return pending_remote_offer_id_;
-}
-
-std::pair<service_t, instance_t> routing_manager_impl::pending_remote_offer_remove(pending_remote_offer_id_t _id) {
-    std::scoped_lock its_lock{pending_remote_offers_mutex_};
-    std::pair<service_t, instance_t> ret = std::make_pair(ANY_SERVICE, ANY_INSTANCE);
-    auto found_si = pending_remote_offers_.find(_id);
-    if (found_si != pending_remote_offers_.end()) {
-        ret = found_si->second;
-        pending_remote_offers_.erase(found_si);
-    }
-    return ret;
-}
-
-void routing_manager_impl::on_resend_provided_events_response(pending_remote_offer_id_t _id) {
-    const std::pair<service_t, instance_t> its_service = pending_remote_offer_remove(_id);
-    if (its_service.first != ANY_SERVICE) {
-        // create server endpoint
-        // TODO major version
-        std::shared_ptr<serviceinfo> its_info = find_service(its_service.first, its_service.second, ANY_MAJOR);
-        if (its_info) {
-            its_info->set_ttl(DEFAULT_TTL);
-            // TODO major version
-            init_service_info(its_service.first, its_service.second, ANY_MAJOR, true);
         }
     }
 }

@@ -146,9 +146,6 @@ public:
     void on_notification(client_t _client, service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data,
                          length_t _size, bool _notify_one);
 
-    bool offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-    bool stop_offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-
     // interface "service_discovery_host"
     versioned_services_t get_offered_services() const;
     std::shared_ptr<serviceinfo> get_offered_service(service_t _service, instance_t _instance, major_version_t _major) const;
@@ -228,7 +225,6 @@ private:
     bool offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
 
 public:
-    void on_resend_provided_events_response(pending_remote_offer_id_t _id);
     client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
@@ -325,8 +321,6 @@ private:
 
     std::set<eventgroup_t> get_subscribed_eventgroups(service_t _service, instance_t _instance, major_version_t _major);
 
-    void clear_targets_and_pending_sub_from_eventgroups(service_t _service, instance_t _instance, major_version_t _major);
-
     return_code_e check_error(const byte_t* _data, length_t _size, instance_t _instance, const boost::asio::ip::address& _remote_address,
                               port_t _remote_port, bool _is_multicast) const;
 
@@ -390,9 +384,6 @@ private:
                                    const eventgroup_t _eventgroup, const std::set<client_t>& _removed, const remote_subscription_id_t _id);
 
     void cleanup_server_endpoint(service_t _service, const std::shared_ptr<boardnet_endpoint>& _endpoint);
-
-    pending_remote_offer_id_t pending_remote_offer_add(service_t _service, instance_t _instance);
-    std::pair<service_t, instance_t> pending_remote_offer_remove(pending_remote_offer_id_t _id);
 
     bool insert_event_statistics(service_t _service, instance_t _instance, method_t _method, length_t _length, uint32_t _forwarded);
     void print_event_statistics(boost::system::error_code const& _error);
@@ -499,10 +490,6 @@ private:
 
     routing_ready_handler_t routing_ready_handler_;
     routing_state_handler_t routing_state_handler_;
-
-    std::mutex pending_remote_offers_mutex_;
-    pending_remote_offer_id_t pending_remote_offer_id_;
-    std::map<pending_remote_offer_id_t, std::pair<service_t, instance_t>> pending_remote_offers_;
 
     std::mutex last_resume_mutex_;
     std::chrono::steady_clock::time_point last_resume_;
