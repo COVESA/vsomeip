@@ -91,7 +91,8 @@ TEST_F(test_request_credentials, request_reaches_server_with_distributed_credent
 
     its_client->send_request(its_request);
 
-    message_checker const its_checker{std::nullopt, service_instance_, method_, vsomeip::message_type_e::MT_REQUEST, std::nullopt};
-    EXPECT_TRUE(its_server->message_record_.wait_for(its_checker)) << "request did not reach the server";
+    EXPECT_TRUE(its_server->message_record_.wait_for(
+            message_checker{std::nullopt, service_instance_, method_, vsomeip::message_type_e::MT_REQUEST, std::nullopt}))
+            << "request did not reach the server";
 }
 }
