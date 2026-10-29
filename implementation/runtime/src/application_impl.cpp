@@ -32,6 +32,7 @@
 #include "../../plugin/include/plugin_manager_impl.hpp"
 #include "../../endpoints/include/abstract_socket_factory.hpp"
 #include "../../endpoints/include/boardnet_endpoint.hpp"
+#include "../../logger/include/logger_impl.hpp"
 #include "../../routing/include/routing_manager_impl.hpp"
 #include "../../routing/include/routing_manager_client.hpp"
 #include "../../security/include/policy_manager_impl.hpp"
@@ -77,6 +78,11 @@ bool application_impl::init() {
             name_ = its_name;
         }
     }
+
+    // Create the logger before loading the configuration, so the logger's
+    // bootstrap is the only path that sets its configuration and the load
+    // below can reuse the documents the bootstrap parsed.
+    static_cast<void>(logger::logger_impl::get());
 
     std::string configuration_path;
 

@@ -35,7 +35,6 @@
 #include "../include/event.hpp"
 #include "../include/eventgroup.hpp"
 #include "../include/service.hpp"
-#include "../../logger/include/logger_impl.hpp"
 #include "../../protocol/include/protocol.hpp"
 #include "../../routing/include/event.hpp"
 #include "../../service_discovery/include/defines.hpp"
@@ -202,7 +201,7 @@ bool configuration_impl::load(const std::string& _name) {
     }
 
     const auto its_input = get_configuration_input(_name, true);
-    // Same input as the logger bootstrap, so this parse can also provide the logger settings.
+    // Same input as the logger bootstrap, so this load can reuse the documents it parsed.
     is_global_source_ = path_.empty() && its_input == get_configuration_input("", false);
 
     // Determine standard configuration file
@@ -481,11 +480,6 @@ bool configuration_impl::load_data(const std::vector<configuration_element>& _el
         std::set<std::string, std::less<>> its_warnings;
         for (const auto& e : _elements) {
             is_logging_loaded_ = load_logger_configuration(e, its_warnings) || is_logging_loaded_;
-        }
-        if (is_logging_loaded_ && is_global_source_) {
-            // Hand the settings over before the first message below, so the logger
-            // does not parse the same files again. No-op once the logger exists.
-            logger::logger_impl::init(*this);
         }
         for (const auto& w : its_warnings) {
             VSOMEIP_WARNING << w;
