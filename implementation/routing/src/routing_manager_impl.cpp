@@ -1390,8 +1390,9 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
                                       << "] to local client 0x" << hex4(its_local_client);
                 }
             } else {
-                VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_local_client) << " to send event ["
-                                << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id) << "]";
+                // The client may have deregistered after its_subscribers was checked
+                VSOMEIP_WARNING_P << "Failed to find local endpoint for client " << get_client_info(its_local_client) << " to send event ["
+                                  << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id) << "]";
             }
         }
     } else {
@@ -1405,9 +1406,10 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
                                       << hex4(its_event_id) << "] to local client 0x" << hex4(its_client_id);
                 }
             } else {
-                VSOMEIP_ERROR_P << "Failed to find local endpoint for client " << get_client_info(its_client_id)
-                                << " to send selective event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
-                                << "]";
+                // The client may have deregistered after its_subscribers was checked
+                VSOMEIP_WARNING_P << "Failed to find local endpoint for client " << get_client_info(its_client_id)
+                                  << " to send selective event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
+                                  << "]";
             }
         }
     }
