@@ -1037,7 +1037,8 @@ inline std::ostream& operator<<(std::ostream& _out, client_subscription_report c
 }
 
 struct test_subscription_expiration : public base_fake_socket_fixture {
-    using enum subscription_report_e;
+    static constexpr auto subscribed = subscription_report_e::subscribed;
+    static constexpr auto unsubscribed = subscription_report_e::unsubscribed;
 
     // A one second subscription ttl keeps these tests quick, and offers five times per second
     // keep an on-time renewal from ever being a close call: the peer renews its subscription on

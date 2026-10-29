@@ -58,7 +58,7 @@ void app::stop() {
 
 vsomeip::client_t app::get_client() {
     return app_->get_client();
-};
+}
 
 bool app::is_router() const {
     return app_ && app_->is_routing();

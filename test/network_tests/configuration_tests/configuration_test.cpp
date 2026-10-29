@@ -22,6 +22,10 @@
 #include "../../implementation/protocol/include/protocol.hpp"
 #include "../../implementation/security/include/policy_manager_impl.hpp"
 
+#if __GNUC__ > 11
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+
 namespace vsomeip = vsomeip_v3;
 
 #define CONFIGURATION_FILE "configuration_test.json"
