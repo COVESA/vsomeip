@@ -1362,33 +1362,6 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
             return has_forwarded;
         }
 
-        if (!its_event->is_provided()) {
-            if (its_event->get_subscribers().size() == 0) {
-                // no subscribers for this specific event / check subscriptions
-                // to other events of the event's eventgroups
-                bool cache_event = false;
-                for (const auto eg : its_event->get_eventgroups()) {
-                    std::shared_ptr<eventgroupinfo> egi = find_eventgroup(_service, _instance, _major, eg);
-                    if (egi) {
-                        for (const auto& e : egi->get_events()) {
-                            cache_event = (e->get_subscribers().size() > 0);
-                            if (cache_event) {
-                                break;
-                            }
-                        }
-                        if (cache_event) {
-                            break;
-                        }
-                    }
-                }
-                if (!cache_event) {
-                    VSOMEIP_WARNING_P << "Dropping [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
-                                      << "]. No subscription to corresponding eventgroup.";
-                    return false; // as there is nothing to do
-                }
-            }
-        }
-
         // Update the event with information which might not have been previously available.
         // _major is the notification's own interface version, not an arbitrary offered one.
         if (auto service = find_service(_service, _instance, _major)) {
