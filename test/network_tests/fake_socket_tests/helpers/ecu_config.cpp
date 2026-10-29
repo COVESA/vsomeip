@@ -102,6 +102,16 @@ ecu_config& ecu_config::with_initial_delay(uint32_t min, uint32_t max) {
     return *this;
 }
 
+ecu_config& ecu_config::with_offers_watchdog(std::chrono::milliseconds _time) {
+    service_discovery_.offers_watchdog_ = _time;
+    return *this;
+}
+
+ecu_config& ecu_config::with_initial_state_suspended() {
+    service_discovery_.initial_state_suspended_ = true;
+    return *this;
+}
+
 ecu_config& ecu_config::add_acceptance(acceptance_config rule) {
     acceptances_.push_back(std::move(rule));
     return *this;
@@ -320,6 +330,12 @@ void write_service_discovery(std::ostringstream& o, bool enabled, const service_
         }
         if (sd.cyclic_offer_delay_) {
             o << R"(, "cyclic_offer_delay" : ")" << sd.cyclic_offer_delay_->count() << "\"";
+        }
+        if (sd.offers_watchdog_) {
+            o << R"(, "offers_watchdog" : ")" << sd.offers_watchdog_->count() << "\"";
+        }
+        if (sd.initial_state_suspended_) {
+            o << R"(, "initial_state" : "suspended")";
         }
         o << R"(, "ttl" : ")" << sd.ttl_ << "\"";
     }

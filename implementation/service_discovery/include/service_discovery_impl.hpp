@@ -299,10 +299,11 @@ private:
      * @param error boost steady timer error code.
      */
     void check_stopped_services_on_suspend(const boost::system::error_code& error);
-    void check_offer_services(const boost::system::error_code& error, uint32_t _faulty_value);
+    void check_offer_services(const boost::system::error_code& error, uint32_t _offers_received_when_armed,
+                              std::chrono::milliseconds _window);
 
     // Reports the offer round trip, right before the watchdog terminates the process.
-    void log_offer_watchdog_state() const;
+    void log_offer_watchdog_state(std::chrono::milliseconds _window) const;
 
 private:
     boost::asio::io_context& io_;

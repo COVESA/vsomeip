@@ -152,22 +152,27 @@ void service_discovery_impl::start(const versioned_services_t& _offers, bool _st
         std::scoped_lock lock{suspend_stop_offer_mutex_};
         suspend_stop_offer_watchdog_.cancel();
     }
-    if (offers_watchdog_time_ != std::chrono::milliseconds::zero()) {
-        offers_received_after_last_resume_ = offers_received_.load();
-        offer_entries_sent_after_last_resume_ = offer_entries_sent_.load();
-        offers_watchdog_.cancel();
-        if (_start_offer_watchdog) {
-            VSOMEIP_INFO_P << "Start_offer_watchdog";
-            offers_watchdog_.expires_after(offers_watchdog_time_);
-            offers_watchdog_.async_wait([this, faulty_value = offers_received_after_last_resume_.load()](
-                                                const boost::system::error_code& error) { check_offer_services(error, faulty_value); });
-        }
-    }
 
     // see PRS_SOMEIPSD_00399: initial wait phase before sending any messages
     std::uniform_int_distribution<uint32_t> distribution{configuration_->get_sd_initial_delay_min(),
                                                          configuration_->get_sd_initial_delay_max()};
     std::chrono::milliseconds initial_delay{distribution(random_generator_)};
+
+    if (offers_watchdog_time_ != std::chrono::milliseconds::zero()) {
+        offers_received_after_last_resume_ = offers_received_.load();
+        offer_entries_sent_after_last_resume_ = offer_entries_sent_.load();
+        offers_watchdog_.cancel();
+        if (_start_offer_watchdog) {
+            // No offer leaves before the initial wait phase ends, so the watchdog only starts counting then.
+            const auto its_window = offers_watchdog_time_ + initial_delay;
+            VSOMEIP_INFO_P << "Start_offer_watchdog, window=" << its_window.count() << "ms";
+            offers_watchdog_.expires_after(its_window);
+            offers_watchdog_.async_wait([this, its_offers_received = offers_received_after_last_resume_.load(),
+                                         its_window](const boost::system::error_code& _error) {
+                check_offer_services(_error, its_offers_received, its_window);
+            });
+        }
+    }
 
     // Start processing incoming messages.
     {
@@ -3539,19 +3544,38 @@ void service_discovery_impl::check_stopped_services_on_suspend(const boost::syst
     }
 }
 
-void service_discovery_impl::check_offer_services(const boost::system::error_code& error, uint32_t _faulty_value) {
-    std::scoped_lock its_lock(subscribed_mutex_);
+void service_discovery_impl::check_offer_services(const boost::system::error_code& error, uint32_t _offers_received_when_armed,
+                                                  std::chrono::milliseconds _window) {
     if (error && error.value() != boost::asio::error::operation_aborted) {
         VSOMEIP_ERROR_P << "Suspend offer watchdog error " << error.message();
     } else if (!error) { // and there are offers being made
-        if (_faulty_value == offers_received_) {
-            log_offer_watchdog_state();
-            VSOMEIP_TERMINATE("No offer was received after resume");
+        // suspend() cancels the watchdog, but cannot recall a handler that already expired.
+        if (is_suspended_) {
+            return;
         }
+
+        std::scoped_lock its_lock(subscribed_mutex_);
+        if (_offers_received_when_armed != offers_received_) {
+            return;
+        }
+
+        // Only offers SD announces can come back: services missing an endpoint, internal or stopped ones are never offered.
+        std::size_t its_due_offers{0};
+        for (const auto& [its_service_instance, its_info] : host_->get_offered_services()) {
+            if (its_info->get_ttl() > 0 && its_info->is_ready_to_offer()) {
+                its_due_offers++;
+            }
+        }
+        if (its_due_offers == 0 && offer_entries_sent_after_last_resume_ == offer_entries_sent_) {
+            VSOMEIP_WARNING_P << "No offer was sent or received within " << _window.count() << "ms after resume, but none is due anymore";
+            return;
+        }
+        log_offer_watchdog_state(_window);
+        VSOMEIP_TERMINATE("No offer was received after resume");
     }
 }
 
-void service_discovery_impl::log_offer_watchdog_state() const {
+void service_discovery_impl::log_offer_watchdog_state(std::chrono::milliseconds _window) const {
     bool its_joined{false};
     uint64_t its_own_multicast{0};
     const auto its_endpoint = std::dynamic_pointer_cast<udp_server_endpoint_impl>(endpoint_);
@@ -3565,10 +3589,9 @@ void service_discovery_impl::log_offer_watchdog_state() const {
                                                  .count())
             + "ms ago";
 
-    VSOMEIP_ERROR_P << "Offer watchdog expired after " << offers_watchdog_time_.count() << "ms: offers_received=" << offers_received_.load()
-                    << " (" << offers_received_after_last_resume_.load()
-                    << " when armed), offer entries sent=" << offer_entries_sent_.load() << " ("
-                    << offer_entries_sent_after_last_resume_.load() << " when armed), own multicast received=" << its_own_multicast
+    VSOMEIP_ERROR_P << "Offer watchdog expired after " << _window.count() << "ms: offers_received=" << offers_received_.load() << " ("
+                    << offers_received_after_last_resume_.load() << " when armed), offer entries sent=" << offer_entries_sent_.load()
+                    << " (" << offer_entries_sent_after_last_resume_.load() << " when armed), own multicast received=" << its_own_multicast
                     << ", joined " << sd_multicast_ << "=" << std::boolalpha << its_joined << ", last multicast processed " << its_age;
 
     if (its_endpoint) {

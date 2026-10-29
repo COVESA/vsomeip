@@ -27,6 +27,8 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
+#include <unistd.h>
 #include <cstdint>
 #include <cstdlib>
 #include <future>
@@ -2680,6 +2682,189 @@ TEST_F(offer_endpoint_readiness, reliable_request_is_delivered_when_only_udp_is_
 }
 
 // ecu_three's routing manager reuses ecu_one's client id — the SIP_RPC_701 violation seen in the field.
+// After a resume, the offers watchdog terminates the routing manager when none of its own
+// offers comes back. It must keep doing so whenever an offer is due, but not when there is nothing to
+// offer. An abort kills this whole in-process boardnet, so a must-not-abort test fails by crashing; the
+// final re-offer in each of them proves the routing manager is still alive and announcing.
+struct offer_watchdog : public offer_endpoint_readiness {
+    static constexpr std::chrono::milliseconds watchdog_time_{1000};
+
+
+    void start_apps(std::chrono::milliseconds _initial_delay = std::chrono::milliseconds::zero()) {
+        initial_delay_ = _initial_delay;
+        auto const its_delay = static_cast<uint32_t>(_initial_delay.count());
+        provider_ecu_.config().with_offers_watchdog(watchdog_time_).with_initial_delay(its_delay, its_delay);
+        provider_ecu_.add_guest({"provider", std::nullopt});
+        consumer_ecu_.add_guest({"consumer", std::nullopt});
+
+        provider_ecu_.prepare();
+        consumer_ecu_.prepare();
+
+        provider_ecu_.start_apps();
+        consumer_ecu_.start_apps();
+
+        provider_ = provider_ecu_.apps_["provider"];
+        consumer_ = consumer_ecu_.apps_["consumer"];
+        ASSERT_NE(provider_, nullptr);
+        ASSERT_NE(consumer_, nullptr);
+    }
+
+    void set_routing_state(vsomeip::routing_state_e _state) { provider_ecu_.router_->set_routing_state(_state); }
+
+    [[nodiscard]] bool consumer_sees(service_instance const& _si, bool _available, std::chrono::milliseconds _timeout) {
+        auto const its_state = _available ? service_availability::available(_si) : service_availability::unavailable(_si);
+        return consumer_->availability_record_.wait_for_last(its_state, _timeout);
+    }
+
+    // The provider ECU's router app only sees the service once the routing manager took over the offer.
+    [[nodiscard]] bool router_has_offer(service_instance const& _si) {
+        provider_ecu_.router_->request_service(_si);
+        return provider_ecu_.router_->availability_record_.wait_for_last(service_availability::available(_si),
+                                                                         common::scaled_timeout(std::chrono::seconds(5)));
+    }
+
+    // The watchdog only counts from the end of the initial wait phase; VSOMEIP_TERMINATE then waits 2 s
+    // before aborting. One more second of slack.
+    [[nodiscard]] std::chrono::milliseconds terminate_window() const {
+        return common::scaled_timeout(initial_delay_ + watchdog_time_ + std::chrono::seconds(3));
+    }
+
+    std::chrono::milliseconds initial_delay_{0};
+};
+
+// 1. the UDP+TCP service only gets its UDP endpoint, SD never announces it
+// 2. suspend + resume arms the watchdog, no own offer can come back
+TEST_F(offer_watchdog, a_udp_tcp_service_missing_its_tcp_endpoint_does_not_trip_it) {
+    start_apps();
+    fail_on_tcp_port_bind(provider_tcp_port(udp_tcp_service.instance_), true);
+    consumer_->request_service(udp_tcp_service.instance_);
+    provider_->offer(udp_tcp_service);
+    ASSERT_FALSE(consumer_sees(udp_tcp_service.instance_, true, std::chrono::seconds(1))) << "the UDP-only offer was announced";
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    EXPECT_FALSE(consumer_sees(udp_tcp_service.instance_, true, terminate_window()));
+
+    fail_on_tcp_port_bind(provider_tcp_port(udp_tcp_service.instance_), false);
+    provider_->stop_offer(udp_tcp_service.instance_);
+    provider_->offer(udp_tcp_service);
+    EXPECT_TRUE(consumer_sees(udp_tcp_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// 1. suspend, the consumer loses the service
+// 2. resume arms the watchdog, the offer waits for the end of the 1.5 s initial wait phase
+// 3. the service is stopped before that, nothing is due anymore
+TEST_F(offer_watchdog, stopping_the_only_offer_before_it_is_sent_does_not_trip_it) {
+    start_apps(std::chrono::milliseconds(1500));
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    provider_->stop_offer(udp_only_service.instance_);
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, true, terminate_window())) << "the offer went out before it was stopped";
+
+    provider_->offer(udp_only_service);
+    EXPECT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// The first offer after the resume only leaves once the initial wait phase, longer than the watchdog time, ended.
+TEST_F(offer_watchdog, an_initial_wait_phase_longer_than_the_watchdog_time_does_not_trip_it) {
+    start_apps(watchdog_time_ * 3 / 2);
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, false, terminate_window()));
+}
+
+// 1. the routing manager starts suspended by configuration, the provider offers while it is suspended
+// 2. a redundant suspend (no state change), then the first resume arms the watchdog
+// 3. the service is stopped before its first offer leaves, nothing is due anymore
+TEST_F(offer_watchdog, stopping_the_only_offer_right_after_the_first_resume_from_initial_suspend_does_not_trip_it) {
+    provider_ecu_.config().with_initial_state_suspended();
+    start_apps(std::chrono::milliseconds(1500));
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_FALSE(consumer_sees(udp_only_service.instance_, true, std::chrono::seconds(1))) << "announced while suspended";
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    provider_->stop_offer(udp_only_service.instance_);
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, true, terminate_window())) << "the offer went out before it was stopped";
+
+    provider_->offer(udp_only_service);
+    EXPECT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// The death statement runs in a forked child; the parent starts nothing, so it is still single-threaded at the fork.
+struct offer_watchdog_DeathTest : public offer_watchdog {
+    // The abort is expected: SIGKILL ends the child without a core and without exit-time cleanup, which valgrind
+    // runs on one thread after stopping the others, and which can then block on a stdio lock one of them held.
+    static void kill_on_abort() {
+        struct sigaction its_action { };
+        its_action.sa_handler = [](int) { ::raise(SIGKILL); };
+        ::sigaction(SIGABRT, &its_action, nullptr);
+    }
+};
+
+// 1. the SD socket holds everything it is handed, before any offer exists: no send of an offer can still complete
+//    after the resume and count as one that came back
+// 2. the provider offers a service, the routing manager takes it over, it never leaves
+// 3. suspend + resume: the offer is due, but never comes back -> the routing manager terminates
+// SD treats an offer it never sends exactly like one that never comes back.
+TEST_F(offer_watchdog_DeathTest, an_offer_that_never_comes_back_terminates_the_routing_manager) {
+    EXPECT_EXIT(
+            {
+                kill_on_abort();
+                start_apps();
+                ASSERT_TRUE(delay_boardnet_sending(provider_ecu_.sd_endpoint(), true));
+                consumer_->request_service(udp_only_service.instance_);
+                provider_->offer(udp_only_service);
+                ASSERT_TRUE(router_has_offer(udp_only_service.instance_)) << "the routing manager never got the offer";
+                ASSERT_FALSE(consumer_sees(udp_only_service.instance_, true, std::chrono::seconds(1))) << "the offer left the SD socket";
+
+                set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+                set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+                // Only the abort may end this statement early.
+                std::this_thread::sleep_for(terminate_window());
+            },
+            ::testing::KilledBySignal(SIGKILL), "TERMINATING DUE TO 'No offer was received after resume'");
+}
+
+// 1. the provider's router never joins the SD multicast group: its own offers reach the consumer, but never
+//    come back to itself
+// 2. suspend + resume: the offer leaves, the consumer sees the service again
+// 3. the service is stopped before the watchdog expires: nothing is due anymore, but an offer left and never came
+//    back -> the routing manager terminates
+TEST_F(offer_watchdog_DeathTest, an_offer_that_left_but_never_came_back_terminates_even_if_stopped_since) {
+    EXPECT_EXIT(
+            {
+                kill_on_abort();
+                ignore_router_all_multicast_joins(provider_ecu_.router_name_, true);
+                start_apps();
+                consumer_->request_service(udp_only_service.instance_);
+                provider_->offer(udp_only_service);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+                set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+                set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))))
+                        << "the offer did not leave";
+                provider_->stop_offer(udp_only_service.instance_);
+                // Only the abort may end this statement early.
+                std::this_thread::sleep_for(terminate_window());
+            },
+            ::testing::KilledBySignal(SIGKILL), "TERMINATING DUE TO 'No offer was received after resume'");
+}
+
 inline ecu_config colliding_consumer_config() {
     ecu_config cfg{boardnet::ecu_three_config};
     cfg.apps_ = {application_config{"router_three", 0x6310}};

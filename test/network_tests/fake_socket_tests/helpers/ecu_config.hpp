@@ -115,6 +115,10 @@ struct service_discovery_config {
     // vsomeip's own config parsing/usage (configuration_impl.cpp, service_discovery_impl.cpp) treats
     // the raw JSON number as milliseconds with no other unit conversion -- matching that here.
     std::optional<std::chrono::milliseconds> cyclic_offer_delay_;
+    // Unset -> omitted from the JSON, so VSOMEIP_SD_OFFERS_WATCHDOG_TIME applies; zero disables the watchdog.
+    std::optional<std::chrono::milliseconds> offers_watchdog_;
+    // true -> the routing manager starts in RS_SUSPENDED ("initial_state" : "suspended").
+    bool initial_state_suspended_{false};
 };
 
 struct security_credentials {
@@ -144,6 +148,12 @@ struct ecu_config {
     ecu_config& add_interface(std::vector<interface> offered, vsomeip::port_t base_port = 30501);
 
     ecu_config& with_initial_delay(uint32_t min, uint32_t max);
+
+    /// Sets service_discovery.offers_watchdog, the time an own offer has to come back after a resume.
+    ecu_config& with_offers_watchdog(std::chrono::milliseconds _time);
+
+    /// Lets the routing manager start suspended, until the first RS_RESUMED.
+    ecu_config& with_initial_state_suspended();
 
     /// Delivers eventgroup @p _eventgroup of the offered @p _si via multicast.
     ecu_config& with_eventgroup_multicast(service_instance _si, vsomeip::eventgroup_t _eventgroup, std::string _address, port_t _port,
