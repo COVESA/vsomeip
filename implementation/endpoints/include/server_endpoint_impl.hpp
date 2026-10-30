@@ -102,8 +102,6 @@ protected:
     virtual void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
                                                     std::chrono::nanoseconds* _maximum_retention) const = 0;
 
-    virtual bool get_default_target(service_t _service, endpoint_type& _target) const = 0;
-
     virtual void print_status() = 0;
 
     bool check_message_size(uint32_t _size) const;

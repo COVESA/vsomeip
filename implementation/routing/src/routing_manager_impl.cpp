@@ -179,7 +179,7 @@ void routing_manager_impl::init() {
 
     if (configuration_->is_sd_enabled()) {
         VSOMEIP_INFO << "Service Discovery enabled.";
-        discovery_ = std::make_shared<sd::service_discovery_impl>(this, configuration_);
+        discovery_ = std::make_shared<sd::service_discovery_impl>(this, configuration_, tc_);
         discovery_->init();
         // Only enable stop offer graceful timer if SD is enabled.
         stop_offer_graceful_timer_.expires_after(std::chrono::milliseconds(configuration_->get_sd_cyclic_offer_delay()));
@@ -649,21 +649,6 @@ void routing_manager_impl::on_outbound_unsubscribe(client_t _client, service_t _
     }
 }
 
-bool routing_manager_impl::send_notification(client_t _client, std::shared_ptr<message> _message, bool _force) {
-    bool is_sent(false);
-    std::shared_ptr<serializer> its_serializer(get_serializer());
-    if (its_serializer->serialize(_message.get())) {
-        auto const sec_client = host_->get_sec_client();
-        is_sent = send(_client, its_serializer->get_data(), its_serializer->get_size(), _message->get_instance(), _message->is_reliable(),
-                       VSOMEIP_ROUTING_CLIENT, &sec_client, 0, false, _force);
-        its_serializer->reset();
-        put_serializer(its_serializer);
-    } else {
-        VSOMEIP_ERROR_P << "Failed to serialize message. Check message size!";
-    }
-    return is_sent;
-}
-
 bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t _size, instance_t _instance, bool _reliable,
                                 [[maybe_unused]] client_t _bound_client, [[maybe_unused]] const vsomeip_sec_client_t* _sec_client,
                                 uint8_t _status_check, [[maybe_unused]] bool _sent_from_remote, [[maybe_unused]] bool _force) {
@@ -944,24 +929,6 @@ bool routing_manager_impl::send_to(const std::shared_ptr<endpoint_definition>& _
         }
     } else {
         VSOMEIP_ERROR_P << "Failed to find endpoint for target: " << _target->get_address();
-    }
-    return is_sent;
-}
-
-bool routing_manager_impl::send_via_sd(const std::shared_ptr<endpoint_definition>& _target, const byte_t* _data, uint32_t _size,
-                                       uint16_t _sd_port) {
-    bool is_sent{false};
-    auto its_endpoint = ep_mgr_impl_->find_server_endpoint(_sd_port, _target->is_reliable());
-
-    if (its_endpoint) {
-        is_sent = its_endpoint->send_to(_target, _data, _size);
-        if (is_sent && tc_->is_sd_enabled()) {
-            trace::header its_header;
-            if (its_header.prepare(its_endpoint, true, 0x0,
-                                   its_endpoint->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-            }
-        }
     }
     return is_sent;
 }
@@ -1433,7 +1400,6 @@ std::shared_ptr<boardnet_endpoint> routing_manager_impl::create_service_discover
                 sd_info_ = std::make_shared<serviceinfo>(VSOMEIP_SD_SERVICE, VSOMEIP_SD_INSTANCE, ANY_MAJOR, ANY_MINOR, DEFAULT_TTL,
                                                          false); // false, because we do _not_ want to announce it...
                 sd_info_->set_endpoint(its_service_endpoint, _reliable);
-                its_service_endpoint->add_default_target(VSOMEIP_SD_SERVICE, _address, _port);
                 if (!_reliable) {
                     auto its_server_endpoint = std::dynamic_pointer_cast<udp_server_endpoint_impl>(its_service_endpoint);
                     if (its_server_endpoint) {
@@ -3571,7 +3537,18 @@ std::shared_ptr<local_endpoint> routing_manager_impl::find_routing_endpoint(clie
 }
 
 bool routing_manager_impl::send_event(client_t _client, std::shared_ptr<message> _message, bool _force) {
-    return send_notification(_client, _message, _force);
+    bool is_sent(false);
+    std::shared_ptr<serializer> its_serializer(get_serializer());
+    if (its_serializer->serialize(_message.get())) {
+        auto const sec_client = host_->get_sec_client();
+        is_sent = send(_client, its_serializer->get_data(), its_serializer->get_size(), _message->get_instance(), _message->is_reliable(),
+                       VSOMEIP_ROUTING_CLIENT, &sec_client, 0, false, _force);
+        its_serializer->reset();
+        put_serializer(its_serializer);
+    } else {
+        VSOMEIP_ERROR_P << "Failed to serialize message. Check message size!";
+    }
+    return is_sent;
 }
 
 versioned_services_t routing_manager_impl::get_services_remote() const {

@@ -50,10 +50,6 @@ public:
     void leave(const std::string& _address);
     void set_multicast_option(const boost::asio::ip::address& _address, bool _is_join, boost::system::error_code& _error);
 
-    void add_default_target(service_t _service, const std::string& _address, uint16_t _port) override;
-    void remove_default_target(service_t _service) override;
-    bool get_default_target(service_t _service, endpoint_type& _target) const override;
-
     uint16_t get_local_port() const override;
     bool is_local() const override;
 
@@ -127,8 +123,6 @@ private:
     std::atomic<unsigned> multicast_lifecycle_idx_; // for multicast handler
     std::map<boost::asio::ip::address, bool> joined_;
     std::map<boost::asio::ip::address, bool> join_status_;
-
-    std::map<service_t, endpoint_type> default_targets_;
 
     boost::asio::ip::address netmask_;
 

@@ -82,7 +82,6 @@ public:
     MOCK_METHOD(void, get_configured_times_from_endpoint, (service_t, method_t, std::chrono::nanoseconds*, std::chrono::nanoseconds*),
                 (const, override));
 
-    bool get_default_target(service_t, endpoint_type&) const override { return false; }
     void print_status() override { }
     bool is_reliable() const override { return false; }
     uint16_t get_local_port() const override { return 30509; }

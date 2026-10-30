@@ -50,11 +50,6 @@ public:
     virtual std::shared_ptr<eventgroupinfo> find_eventgroup(service_t _service, instance_t _instance, major_version_t _major,
                                                             eventgroup_t _eventgroup) const = 0;
 
-    virtual bool send_notification(client_t _client, std::shared_ptr<message> _message, bool _force) = 0;
-
-    virtual bool send_via_sd(const std::shared_ptr<endpoint_definition>& _target, const byte_t* _data, uint32_t _size,
-                             uint16_t _sd_port) = 0;
-
     /// Evaluates the offer against the current routing info and adds/updates it accordingly.
     virtual add_routing_info_result_t add_routing_info(service_t _service, instance_t _instance, major_version_t _major,
                                                        minor_version_t _minor, ttl_t _ttl,

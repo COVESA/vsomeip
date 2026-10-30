@@ -38,6 +38,9 @@ namespace vsomeip_v3 {
 class boardnet_endpoint;
 class serializer;
 
+namespace trace {
+class connector_impl;
+}
 namespace sd {
 
 class entry_impl;
@@ -59,7 +62,8 @@ struct entry_data_t {
 
 class service_discovery_impl : public service_discovery, public std::enable_shared_from_this<service_discovery_impl> {
 public:
-    service_discovery_impl(service_discovery_host* _host, const std::shared_ptr<configuration>& _configuration);
+    service_discovery_impl(service_discovery_host* _host, const std::shared_ptr<configuration>& _configuration,
+                           std::shared_ptr<trace::connector_impl> _trace_connector);
     virtual ~service_discovery_impl();
 
     void init();
@@ -317,6 +321,7 @@ private:
     boost::asio::io_context& io_;
     service_discovery_host* host_;
     std::shared_ptr<configuration> configuration_;
+    std::shared_ptr<trace::connector_impl> tc_;
 
     boost::asio::ip::address unicast_;
     uint16_t port_;
@@ -390,6 +395,7 @@ private:
     uint32_t sd_generation_;
 
     std::string sd_multicast_;
+    boost::asio::ip::address sd_multicast_addr_;
 
     // used within `on_message` because someone was lazy to pass it "down the stack"
     boost::asio::ip::address current_remote_address_;

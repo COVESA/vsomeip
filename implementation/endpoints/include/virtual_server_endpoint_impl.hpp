@@ -33,9 +33,6 @@ public:
     bool send_error(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size);
     void receive();
 
-    void add_default_target(service_t _service, const std::string& _address, uint16_t _port);
-    void remove_default_target(service_t _service);
-
     bool get_remote_address(boost::asio::ip::address& _address) const;
     uint16_t get_local_port() const;
     uint16_t get_remote_port() const;

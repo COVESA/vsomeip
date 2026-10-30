@@ -112,8 +112,6 @@ bool server_endpoint_impl<Protocol>::send(const uint8_t* _data, uint32_t _size) 
         if (auto target = get_client_target(clients_key); target) {
             its_target = target.value();
             is_valid_target = true;
-        } else {
-            is_valid_target = get_default_target(its_service, its_target);
         }
 
         if (is_valid_target) {

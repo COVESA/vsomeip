@@ -44,6 +44,8 @@
 #include "../../utility/include/bithelper.hpp"
 #include "../../utility/include/blocking_guard.hpp"
 #include "../../utility/include/utility.hpp"
+#include "../../tracing/include/connector_impl.hpp"
+#include "../../tracing/include/header.hpp"
 #include "vsomeip/primitive_types.hpp"
 
 namespace vsomeip_v3 {
@@ -65,9 +67,10 @@ const char* reliability_to_str(reliability_type_e _type) {
     }
 }
 
-service_discovery_impl::service_discovery_impl(service_discovery_host* _host, const std::shared_ptr<configuration>& _configuration) :
-    io_(_host->get_io()), host_(_host), configuration_(_configuration), port_(VSOMEIP_SD_DEFAULT_PORT), reliable_(false),
-    serializer_(std::make_shared<serializer>(configuration_->get_buffer_shrink_threshold())),
+service_discovery_impl::service_discovery_impl(service_discovery_host* _host, const std::shared_ptr<configuration>& _configuration,
+                                               std::shared_ptr<trace::connector_impl> _trace_connector) :
+    io_(_host->get_io()), host_(_host), configuration_(_configuration), tc_(std::move(_trace_connector)), port_(VSOMEIP_SD_DEFAULT_PORT),
+    reliable_(false), serializer_(std::make_shared<serializer>(configuration_->get_buffer_shrink_threshold())),
     deserializer_(std::make_shared<deserializer>(configuration_->get_buffer_shrink_threshold())), ttl_timer_(io_),
     ttl_timer_runtime_(VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY / 2), ttl_(VSOMEIP_SD_DEFAULT_TTL),
     subscription_expiration_timer_(abstract_socket_factory::get()->create_timer(io_)),
@@ -89,6 +92,7 @@ service_discovery_impl::~service_discovery_impl() { }
 void service_discovery_impl::init() {
     unicast_ = configuration_->get_unicast_address();
     sd_multicast_ = configuration_->get_sd_multicast();
+    sd_multicast_addr_ = boost::asio::ip::make_address(sd_multicast_);
 
     port_ = configuration_->get_sd_port();
     reliable_ = (configuration_->get_sd_protocol() == "tcp");
@@ -2356,10 +2360,28 @@ bool service_discovery_impl::send(const std::vector<std::shared_ptr<message_impl
             std::pair<session_t, bool> its_session = get_session(unicast_);
             m->set_session(its_session.first);
             m->set_reboot_flag(its_session.second);
-            if (host_->send_notification(VSOMEIP_SD_CLIENT, m, true)) {
-                increment_session(unicast_);
-                offer_entries_sent_ += count_offer_entries(m->get_entries());
+
+            if (serializer_->serialize(m.get())) {
+                if (endpoint_->send_to(endpoint_definition::get(sd_multicast_addr_, port_, reliable_, m->get_service(), m->get_instance()),
+                                       serializer_->get_data(), serializer_->get_size())) {
+
+                    if (tc_->is_sd_enabled()) {
+                        trace::header its_header;
+                        if (its_header.prepare(endpoint_, true, 0x0,
+                                               endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
+                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
+                        }
+                    }
+
+                    increment_session(unicast_);
+                    offer_entries_sent_ += count_offer_entries(m->get_entries());
+                }
+            } else {
+                VSOMEIP_ERROR_P << "Serialization failed!";
+                its_result = false;
             }
+            serializer_->reset();
+
         } else {
             its_result = false;
         }
@@ -2379,8 +2401,17 @@ bool service_discovery_impl::serialize_and_send(const std::vector<std::shared_pt
                 m->set_reboot_flag(its_session.second);
 
                 if (serializer_->serialize(m.get())) {
-                    if (host_->send_via_sd(endpoint_definition::get(_address, port_, reliable_, m->get_service(), m->get_instance()),
-                                           serializer_->get_data(), serializer_->get_size(), port_)) {
+                    if (endpoint_->send_to(endpoint_definition::get(_address, port_, reliable_, m->get_service(), m->get_instance()),
+                                           serializer_->get_data(), serializer_->get_size())) {
+
+                        if (tc_->is_sd_enabled()) {
+                            trace::header its_header;
+                            if (its_header.prepare(endpoint_, true, 0x0,
+                                                   endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
+                                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
+                            }
+                        }
+
                         increment_session(_address);
                         offer_entries_sent_ += count_offer_entries(m->get_entries());
                     }
@@ -2406,8 +2437,15 @@ bool service_discovery_impl::serialize_and_send(const std::shared_ptr<message_im
     _message->set_session(its_session.first);
     _message->set_reboot_flag(its_session.second);
     if (serializer_->serialize(_message.get())) {
-        if (host_->send_via_sd(endpoint_definition::get(_address, port_, reliable_, _message->get_service(), _message->get_instance()),
-                               serializer_->get_data(), serializer_->get_size(), port_)) {
+        if (endpoint_->send_to(endpoint_definition::get(_address, port_, reliable_, _message->get_service(), _message->get_instance()),
+                               serializer_->get_data(), serializer_->get_size())) {
+            if (tc_->is_sd_enabled()) {
+                trace::header its_header;
+                if (its_header.prepare(endpoint_, true, 0x0, endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
+                    tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
+                }
+            }
+
             increment_session(_address);
         }
     } else {

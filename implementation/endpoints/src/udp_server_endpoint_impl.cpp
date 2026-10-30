@@ -546,28 +546,6 @@ void udp_server_endpoint_impl::leave(const std::string& _address) {
     }
 }
 
-void udp_server_endpoint_impl::add_default_target(service_t _service, const std::string& _address, uint16_t _port) {
-    std::scoped_lock its_lock(sync_);
-    endpoint_type its_endpoint(boost::asio::ip::make_address(_address), _port);
-    default_targets_[_service] = its_endpoint;
-}
-
-void udp_server_endpoint_impl::remove_default_target(service_t _service) {
-    std::scoped_lock its_lock(sync_);
-    default_targets_.erase(_service);
-}
-
-bool udp_server_endpoint_impl::get_default_target(service_t _service, udp_server_endpoint_impl::endpoint_type& _target) const {
-    std::scoped_lock its_lock(sync_);
-    bool is_valid(false);
-    auto find_service = default_targets_.find(_service);
-    if (find_service != default_targets_.end()) {
-        _target = find_service->second;
-        is_valid = true;
-    }
-    return is_valid;
-}
-
 uint16_t udp_server_endpoint_impl::get_local_port() const {
     std::scoped_lock its_lock(sync_);
     return local_.port();

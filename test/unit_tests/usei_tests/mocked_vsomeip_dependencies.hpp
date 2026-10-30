@@ -37,12 +37,6 @@ uint32_t vsomeip_v3::endpoint_impl<Protocol>::find_magic_cookie(byte_t* /*_buffe
 }
 
 template<typename Protocol>
-void vsomeip_v3::endpoint_impl<Protocol>::add_default_target(service_t, const std::string&, uint16_t) { }
-
-template<typename Protocol>
-void vsomeip_v3::endpoint_impl<Protocol>::remove_default_target(service_t) { }
-
-template<typename Protocol>
 vsomeip_v3::instance_t vsomeip_v3::endpoint_impl<Protocol>::get_instance(service_t /*_service*/, major_version_t /*_major*/) {
     return ANY_INSTANCE;
 }

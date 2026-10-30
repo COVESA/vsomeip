@@ -336,10 +336,6 @@ bool tcp_server_endpoint_impl::is_established_to_without_retry(const std::shared
     return is_connected;
 }
 
-bool tcp_server_endpoint_impl::get_default_target(service_t, tcp_server_endpoint_impl::endpoint_type&) const {
-    return false;
-}
-
 void tcp_server_endpoint_impl::remove_connection(endpoint_type _endpoint, connection* _connection) {
     connection::ptr its_old_connection;
     {

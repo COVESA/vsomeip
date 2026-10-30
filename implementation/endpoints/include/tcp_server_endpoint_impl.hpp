@@ -44,8 +44,6 @@ public:
 
     bool is_established_to(const std::shared_ptr<endpoint_definition>& _endpoint);
 
-    bool get_default_target(service_t, endpoint_type&) const;
-
     uint16_t get_local_port() const;
     bool is_reliable() const;
     bool is_local() const;
