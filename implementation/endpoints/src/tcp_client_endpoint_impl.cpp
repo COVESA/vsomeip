@@ -59,8 +59,16 @@ void tcp_client_endpoint_impl::start() {
 }
 
 void tcp_client_endpoint_impl::restart(bool _force) {
+    restart(_force, std::nullopt);
+}
+
+void tcp_client_endpoint_impl::restart_and_notify(disconnect_reason_e _reason) {
+    restart(false, _reason);
+}
+
+void tcp_client_endpoint_impl::restart(bool _force, std::optional<disconnect_reason_e> _reason) {
     auto self = std::dynamic_pointer_cast<tcp_client_endpoint_impl>(shared_from_this());
-    auto restart_func = [self, _force] {
+    auto restart_func = [self, _force, _reason] {
         if (self->sending_blocked_) {
             VSOMEIP_INFO << VSOMEIP_LOG_PREFIX << "::restart: Not restarting stopped endpoint, remote: " << self->get_address_port_remote()
                          << ", endpoint > " << self.get();
@@ -77,6 +85,11 @@ void tcp_client_endpoint_impl::restart(bool _force) {
                 VSOMEIP_WARNING << "Maximum number of aborted restarts [" << self->tcp_restart_aborts_max_
                                 << "] reached! its_connect_duration: " << its_connect_duration;
             }
+        }
+        // Only a working connection has something to report: a connecting endpoint was either never
+        // established or already reported its disconnect.
+        if (_reason && (self->state_ == cei_state_e::CONNECTED || self->state_ == cei_state_e::ESTABLISHED)) {
+            self->notify_disconnect(*_reason);
         }
         std::string address_port_local;
         {

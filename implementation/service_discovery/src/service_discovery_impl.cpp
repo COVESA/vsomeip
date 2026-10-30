@@ -33,6 +33,7 @@
 #include "../../endpoints/include/abstract_socket_factory.hpp"
 #include "../../endpoints/include/client_endpoint.hpp"
 #include "../../endpoints/include/endpoint_definition.hpp"
+#include "../../endpoints/include/tcp_client_endpoint_impl.hpp"
 #include "../../endpoints/include/tcp_server_endpoint_impl.hpp"
 #include "../../endpoints/include/udp_server_endpoint_impl.hpp"
 #include "../../message/include/serializer.hpp"
@@ -1150,6 +1151,8 @@ void service_discovery_impl::on_message(const byte_t* _data, length_t _length, c
         bool sd_acceptance_queried(false);
         sd_acceptance_state_t accept_state{false, false};
 
+        subscription_answers_t its_answers;
+
         for (auto iter = its_entries.begin(); iter != its_end; iter++) {
             if (!sd_acceptance_queried) {
                 sd_acceptance_queried = true;
@@ -1196,13 +1199,16 @@ void service_discovery_impl::on_message(const byte_t* _data, length_t _length, c
                     }
                     is_stop_subscribe_subscribe = check_stop_subscribe_subscribe(iter, its_end, its_options);
                     process_eventgroupentry(its_eventgroup_entry, its_options, its_acknowledgement, _sender, _is_multicast,
-                                            is_stop_subscribe_subscribe, force_initial_events, accept_state);
+                                            is_stop_subscribe_subscribe, force_initial_events, accept_state, its_answers);
                     force_initial_events = false;
                 }
             }
         }
 
         send_subscription_ack(its_acknowledgement);
+
+        // Only decided once all entries are processed, as a SubscribeAck may follow the SubscribeNack
+        restart_nacked_endpoints(its_answers);
 
         // check resubscriptions for validity
         for (auto iter = its_resubscribes.begin(); iter != its_resubscribes.end();) {
@@ -1750,7 +1756,7 @@ void service_discovery_impl::process_eventgroupentry(std::shared_ptr<eventgroupe
                                                      std::shared_ptr<remote_subscription_ack>& _acknowledgement,
                                                      const boost::asio::ip::address& _sender, bool _is_multicast,
                                                      bool _is_stop_subscribe_subscribe, bool _force_initial_events,
-                                                     const sd_acceptance_state_t& _sd_ac_state) {
+                                                     const sd_acceptance_state_t& _sd_ac_state, subscription_answers_t& _answers) {
 
     std::set<client_t> its_clients({VSOMEIP_ROUTING_CLIENT}); // maybe overridden for selectives
 
@@ -2075,9 +2081,9 @@ void service_discovery_impl::process_eventgroupentry(std::shared_ptr<eventgroupe
         if (entry_type_e::SUBSCRIBE_EVENTGROUP_ACK == its_type) { // this type is used for ACK and NACK messages
             if (its_ttl > 0) {
                 handle_eventgroup_subscription_ack(its_service, its_instance, its_eventgroup, its_major, its_ttl, 0, its_clients, _sender,
-                                                   its_first_address, its_first_port);
+                                                   its_first_address, its_first_port, _answers);
             } else {
-                handle_eventgroup_subscription_nack(its_service, its_instance, its_eventgroup, its_major);
+                handle_eventgroup_subscription_nack(its_service, its_instance, its_eventgroup, its_major, _answers);
             }
         }
     }
@@ -2245,20 +2251,54 @@ void service_discovery_impl::handle_eventgroup_subscription(
     }
 }
 
+// Whether the subscription carries the reliable option, i.e. its answer says something about the TCP connection.
+// The reliable endpoint alone doesn't tell, as it is set for every subscription to a service offered over TCP.
+static bool is_reliable_subscription(const std::shared_ptr<subscription>& _subscription) {
+    auto its_info = _subscription->get_eventgroupinfo().lock();
+    return its_info
+            && (its_info->get_reliability() == reliability_type_e::RT_RELIABLE
+                || its_info->get_reliability() == reliability_type_e::RT_BOTH);
+}
+
 void service_discovery_impl::handle_eventgroup_subscription_nack(service_t _service, instance_t _instance, eventgroup_t _eventgroup,
-                                                                 major_version_t _major) {
+                                                                 major_version_t _major, subscription_answers_t& _answers) {
 
     if (auto found_si = subscribed_.find({_service, _instance, _major}); found_si != subscribed_.end()) {
         if (auto found_eventgroup = found_si->second.find(_eventgroup); found_eventgroup != found_si->second.end()) {
             auto its_subscription = found_eventgroup->second;
-            // Don't inform clients - a NACK can be transient, and the restart below already
-            // drives resubscription; reporting it as a failure to the client would be premature.
+            // Don't report a subscription failure to the clients - a NACK can be transient, and the restart
+            // of the reliable endpoint (see restart_nacked_endpoints) drives resubscription. The clients
+            // only see the restart itself, as the services of the endpoint becoming unavailable.
             if (!its_subscription->is_selective()) {
                 auto its_reliable = its_subscription->get_endpoint(true);
                 if (its_reliable) {
-                    its_reliable->restart();
+                    VSOMEIP_WARNING_P << "Received a SubNack for [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(_eventgroup)
+                                      << "] major: " << static_cast<uint32_t>(_major) << ", endpoint > " << its_reliable.get();
+                    // A NACK of a UDP-only subscription says nothing about the TCP connection, restarting it wouldn't help
+                    if (is_reliable_subscription(its_subscription)) {
+                        _answers.nacked_reliables_.insert(its_reliable);
+                    }
                 }
             }
+        }
+    }
+}
+
+void service_discovery_impl::restart_nacked_endpoints(const subscription_answers_t& _answers) {
+    for (const auto& its_reliable : _answers.nacked_reliables_) {
+        // The provider only acknowledges a reliable subscription if it has the TCP connection to the
+        // subscriber, so a SubscribeAck in the same message proves the connection is fine and the
+        // SubscribeNack has another cause (which a restart would not fix).
+        if (_answers.acked_reliables_.count(its_reliable) > 0) {
+            VSOMEIP_INFO_P << "Not restarting endpoint > " << its_reliable.get()
+                           << " on SubNack, TCP connection confirmed by a SubAck in the same message";
+            continue;
+        }
+        VSOMEIP_WARNING_P << "Restarting endpoint > " << its_reliable.get() << " due to SubNack";
+        // The restart drops the queued messages of every service on the connection, so these are
+        // reported unavailable until it is re-established.
+        if (auto its_tcp_endpoint = std::dynamic_pointer_cast<tcp_client_endpoint_impl>(its_reliable); its_tcp_endpoint) {
+            its_tcp_endpoint->restart_and_notify(disconnect_reason_e::SUBSCRIPTION_NACK);
         }
     }
 }
@@ -2266,12 +2306,19 @@ void service_discovery_impl::handle_eventgroup_subscription_nack(service_t _serv
 void service_discovery_impl::handle_eventgroup_subscription_ack(service_t _service, instance_t _instance, eventgroup_t _eventgroup,
                                                                 major_version_t _major, ttl_t _ttl, uint8_t _counter,
                                                                 const std::set<client_t>& _clients, const boost::asio::ip::address& _sender,
-                                                                const boost::asio::ip::address& _address, uint16_t _port) {
+                                                                const boost::asio::ip::address& _address, uint16_t _port,
+                                                                subscription_answers_t& _answers) {
     (void)_ttl;
     (void)_counter;
 
     if (auto found_si = subscribed_.find({_service, _instance, _major}); found_si != subscribed_.end()) {
         if (auto found_eventgroup = found_si->second.find(_eventgroup); found_eventgroup != found_si->second.end()) {
+            // Only a subscription that carried the reliable option proves the TCP connection
+            if (is_reliable_subscription(found_eventgroup->second)) {
+                if (auto its_reliable = found_eventgroup->second->get_endpoint(true); its_reliable) {
+                    _answers.acked_reliables_.insert(its_reliable);
+                }
+            }
             for (const auto its_client : _clients) {
                 auto itr = found_eventgroup->second->get_clients().find(its_client);
                 if (itr != found_eventgroup->second->get_clients().end() && itr->second == subscription_state_e::ST_NOT_ACKNOWLEDGED) {

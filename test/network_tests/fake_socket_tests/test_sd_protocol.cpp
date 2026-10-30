@@ -1698,4 +1698,223 @@ TEST_F(test_stop_during_first_offer, offer_made_during_a_suspend_waits_the_initi
             << std::chrono::duration_cast<std::chrono::milliseconds>(*its_offered_at - its_resumed_at).count()
             << "ms after the resume, sent: " << *sent_offers_;
 }
+
+// A SubscribeEventgroupNack makes the consumer restart the reliable endpoint of the subscription, as the
+// provider NACKs a reliable subscription when it misses the TCP connection from the subscriber. Unless a
+// SubscribeEventgroupAck in the same SD message proves the provider has that connection: then the NACK has
+// another cause and restarting would only break the eventgroups that are fine.
+// A restart reports the services of the endpoint unavailable to the local clients until it reconnected.
+struct test_subscription_nack_restart : public base_fake_socket_fixture {
+    std::vector<event_spec> const events_{{0x8001, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE},
+                                          {0x8002, {0x2}, vsomeip::reliability_type_e::RT_RELIABLE},
+                                          {0x8003, {0x3}, vsomeip::reliability_type_e::RT_UNRELIABLE}};
+    interface iface_{0x3350, events_, {}};
+    // Offered on the same ports as iface_, so the consumer reaches both services through one TCP connection.
+    interface shared_iface_{
+            0x3351,
+            {{0x8001, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}, {0x8003, {0x3}, vsomeip::reliability_type_e::RT_UNRELIABLE}},
+            {}};
+
+    ecu_config ecu_one_cfg_{boardnet::ecu_one_config};
+    ecu_config ecu_two_cfg_{boardnet::ecu_two_config};
+
+    ecu_setup ecu_one_{"ecu_one", ecu_one_cfg_.add_interface({iface_}).add_interface({shared_iface_}), *socket_manager_};
+    ecu_setup ecu_two_{"ecu_two", ecu_two_cfg_.add_interface({iface_}).add_interface({shared_iface_}), *socket_manager_};
+
+    event_ids tcp_event_one_{iface_.instance_, iface_.events_[0]};
+    event_ids tcp_event_two_{iface_.instance_, iface_.events_[1]};
+    event_ids udp_event_{iface_.instance_, iface_.events_[2]};
+    event_ids shared_tcp_event_{shared_iface_.instance_, shared_iface_.events_[0]};
+
+    std::string const second_client_name_{"ecu_one_second_client"};
+
+    std::chrono::milliseconds const no_restart_timeout_{common::scaled_timeout(std::chrono::milliseconds(500))};
+
+    void subscribe_all() {
+        ecu_one_.add_app(ecu_one_client_name_);
+        ecu_one_.add_app(second_client_name_);
+        ecu_two_.add_app(ecu_two_server_name_);
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_one_.start_apps();
+        ecu_two_.start_apps();
+
+        ecu_two_.apps_[ecu_two_server_name_]->offer(iface_);
+        ecu_two_.apps_[ecu_two_server_name_]->offer(shared_iface_);
+
+        auto* consumer = ecu_one_.router_;
+        consumer->request_service(iface_.instance_);
+        consumer->request_service(shared_iface_.instance_);
+        ASSERT_TRUE(consumer->availability_record_.wait_for_any(service_availability::available(iface_.instance_)));
+        ASSERT_TRUE(consumer->availability_record_.wait_for_any(service_availability::available(shared_iface_.instance_)));
+        for (auto const& its_event : {tcp_event_one_, tcp_event_two_, udp_event_, shared_tcp_event_}) {
+            consumer->subscribe_event(its_event);
+            ASSERT_TRUE(consumer->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(its_event)));
+        }
+        ASSERT_TRUE(await_connection(ecu_one_.router_name_, ecu_two_.router_name_));
+
+        client_ = ecu_one_.apps_[ecu_one_client_name_];
+        client_->request_service(iface_.instance_);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(iface_.instance_)));
+
+        second_client_ = ecu_one_.apps_[second_client_name_];
+        second_client_->request_service(iface_.instance_);
+        second_client_->request_service(shared_iface_.instance_);
+        ASSERT_TRUE(second_client_->availability_record_.wait_for_any(service_availability::available(iface_.instance_)));
+        ASSERT_TRUE(second_client_->availability_record_.wait_for_any(service_availability::available(shared_iface_.instance_)));
+
+        client_->availability_record_.clear();
+        second_client_->availability_record_.clear();
+    }
+
+    /// The local client saw the service go unavailable and come back.
+    [[nodiscard]] bool saw_availability_toggle(app* _client, service_instance const& _si) {
+        return _client->availability_record_.wait_for_sequence(
+                {service_availability::unavailable(_si), service_availability::available(_si)});
+    }
+
+    /// The local client never saw the service go unavailable.
+    [[nodiscard]] bool saw_no_unavailability(app* _client, service_instance const& _si) {
+        return !_client->availability_record_.wait_for_any(service_availability::unavailable(_si), no_restart_timeout_);
+    }
+
+    [[nodiscard]] bool client_saw_availability_toggle() { return saw_availability_toggle(client_, iface_.instance_); }
+
+    [[nodiscard]] bool client_saw_no_unavailability() { return saw_no_unavailability(client_, iface_.instance_); }
+
+    app* client_{nullptr};
+    app* second_client_{nullptr};
+
+    /// Answers the subscriptions as the provider would, see construct_subscription_answers.
+    void answer(std::vector<std::pair<event_ids, bool>> const& _answers) {
+        send_someip_sd_message(construct_subscription_answers(_answers), {boardnet::ecu_three_config.unicast_ip_, 30490},
+                               ecu_one_.sd_endpoint());
+    }
+};
+
+TEST_F(test_subscription_nack_restart, nack_restarts_the_reliable_endpoint) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "the reliable endpoint was not restarted on a SubscribeEventgroupNack";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_in_the_same_message_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck in the same message proved the TCP connection";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the local client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_after_the_nack_in_the_same_message_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}, {tcp_event_one_, true}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted before the SubscribeEventgroupAck later in the same message was considered";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the local client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_in_a_previous_message_does_not_prevent_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}});
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "a SubscribeEventgroupAck of an earlier message prevented the restart, but it proves nothing "
+                                      "about the TCP connection when the SubscribeEventgroupNack arrives";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_of_an_unreliable_eventgroup_does_not_prevent_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{udp_event_, true}, {tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "a SubscribeEventgroupAck of an unreliable eventgroup prevented the restart, but its "
+                                      "subscription carried no TCP option, so it proves nothing about the TCP connection";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, nack_of_an_unreliable_eventgroup_does_not_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{udp_event_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "a SubscribeEventgroupNack of an unreliable eventgroup restarted the reliable endpoint";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the first client saw the service go unavailable without a restart " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, restart_is_reported_to_every_client_of_the_connection) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "the reliable endpoint was not restarted on a SubscribeEventgroupNack";
+    EXPECT_TRUE(saw_availability_toggle(client_, iface_.instance_))
+            << "the restart was not reported to the first client, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_availability_toggle(second_client_, iface_.instance_))
+            << "the restart was not reported to the second client of the NACKed service, seen: "
+            << second_client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_availability_toggle(second_client_, shared_iface_.instance_))
+            << "the restart was not reported for the service that only shares the connection, seen: "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, no_client_of_the_connection_sees_a_skipped_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck in the same message proved the TCP connection";
+    EXPECT_TRUE(saw_no_unavailability(client_, iface_.instance_))
+            << "the first client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, iface_.instance_))
+            << "the second client saw the NACKed service go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_of_another_service_on_the_same_connection_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{shared_tcp_event_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck of another service on the same connection "
+               "proved the TCP connection";
+    EXPECT_TRUE(saw_no_unavailability(client_, iface_.instance_))
+            << "the first client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+}
 }

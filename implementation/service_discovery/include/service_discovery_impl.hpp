@@ -135,6 +135,12 @@ private:
         bool accept_entries_;
     };
 
+    // Reliable endpoints of the outbound subscriptions answered by a single SD message
+    struct subscription_answers_t {
+        std::set<std::shared_ptr<boardnet_endpoint>> acked_reliables_;
+        std::set<std::shared_ptr<boardnet_endpoint>> nacked_reliables_;
+    };
+
     void process_serviceentry(std::shared_ptr<serviceentry_impl>& _entry, const std::vector<std::shared_ptr<option_impl>>& _options,
                               bool _unicast_flag, std::vector<std::shared_ptr<message_impl>>& _resubscribes, bool _received_via_multicast,
                               const sd_acceptance_state_t& _sd_ac_state);
@@ -152,7 +158,7 @@ private:
     void process_eventgroupentry(std::shared_ptr<eventgroupentry_impl>& _entry, const std::vector<std::shared_ptr<option_impl>>& _options,
                                  std::shared_ptr<remote_subscription_ack>& _acknowledgement, const boost::asio::ip::address& _sender,
                                  bool _is_multicast, bool _is_stop_subscribe_subscribe, bool _force_initial_events,
-                                 const sd_acceptance_state_t& _sd_ac_state);
+                                 const sd_acceptance_state_t& _sd_ac_state, subscription_answers_t& _answers);
     void handle_eventgroup_subscription(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,
                                         ttl_t _ttl, session_t _session, const boost::asio::ip::address& _first_address,
                                         uint16_t _first_port, bool _is_first_reliable, const boost::asio::ip::address& _second_address,
@@ -164,8 +170,10 @@ private:
     void handle_eventgroup_subscription_ack(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,
                                             ttl_t _ttl, uint8_t _counter, const std::set<client_t>& _clients,
                                             const boost::asio::ip::address& _sender, const boost::asio::ip::address& _address,
-                                            uint16_t _port);
-    void handle_eventgroup_subscription_nack(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major);
+                                            uint16_t _port, subscription_answers_t& _answers);
+    void handle_eventgroup_subscription_nack(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,
+                                             subscription_answers_t& _answers);
+    void restart_nacked_endpoints(const subscription_answers_t& _answers);
 
     bool send(const std::vector<std::shared_ptr<message_impl>>& _messages);
     bool serialize_and_send(const std::vector<std::shared_ptr<message_impl>>& _messages, const boost::asio::ip::address& _address);
