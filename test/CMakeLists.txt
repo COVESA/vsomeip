@@ -106,8 +106,7 @@ SET(TEST_SECURITY "ON" CACHE BOOL
 "Controls whether security tests should run or not")
 
 if((${TEST_UID} STREQUAL ${TEST_UID_DEFAULT_VALUE}) OR
-   (${TEST_GID}  STREQUAL ${TEST_GID_DEFAULT_VALUE}) OR
-   DISABLE_SECURITY)
+   (${TEST_GID}  STREQUAL ${TEST_GID_DEFAULT_VALUE}))
     message(WARNING "TEST_UID and/or TEST_GID isn't set. "
                     "Security Tests are not runnable "
                     "Please specify them for example "

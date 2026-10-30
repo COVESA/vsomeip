@@ -641,7 +641,6 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
         break;
     }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     case protocol::id_e::UPDATE_SECURITY_POLICY_RESPONSE_ID: {
         if (uint32_t its_update_id; protocol::deserialize(its_update_id, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
             on_security_update_response(its_update_id, its_client);
@@ -659,20 +658,21 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
         }
         break;
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
     default:
         VSOMEIP_ERROR_P << "Received an unhandled command (" << static_cast<int>(its_id) << ")";
     }
 }
 
 void routing_manager_stub::lazy_load(const std::string& _client_host) {
-#if !defined(VSOMEIP_DISABLE_SECURITY) && (defined(__linux__))
+#if defined(__linux__)
     std::scoped_lock lock{lazy_load_mtx_};
     if (configuration_->is_security_enabled() && !configuration_->is_security_external()) {
         auto& pm = *get_policy_manager();
         configuration_->lazy_load_security(_client_host, pm);
         configuration_->lazy_load_security(env_, pm); // necessary for lazy loading from inside android container
     }
+#else
+    (void)_client_host;
 #endif
 }
 
@@ -743,7 +743,6 @@ void routing_manager_stub::on_register_application(client_t _client, const boost
     VSOMEIP_INFO << "Application/Client " << hex4(_client) << " is registering" << its_address.str();
 
     std::vector<protocol::update_security_policy_view> its_requester_policy_updates;
-#ifndef VSOMEIP_DISABLE_SECURITY
     // distribute updated security config to new clients
     send_cached_security_policies(_client);
 
@@ -769,7 +768,6 @@ void routing_manager_stub::on_register_application(client_t _client, const boost
             }
         }
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     // Get this clients starting session id.
     auto session = sessions_.track(_client);
@@ -1228,7 +1226,6 @@ void routing_manager_stub::handle_requests(const client_t _client, const std::se
     }
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
 bool routing_manager_stub::is_policy_cached(uid_t _uid) const {
     {
         std::scoped_lock its_lock{updated_security_policies_mutex_};
@@ -1656,7 +1653,6 @@ void routing_manager_stub::on_security_update_response(pending_security_update_i
         }
     }
 }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 std::shared_ptr<local_endpoint> routing_manager_stub::find_local_routing_endpoint(client_t _client) const {
     if (auto epm = host_->get_endpoint_manager(); epm) {

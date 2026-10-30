@@ -94,7 +94,6 @@ public:
      */
     virtual void load_optional() = 0;
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     /**
      * @brief Lazy-load security policy for a given host
      *
@@ -108,7 +107,6 @@ public:
      * Must be called by each application after it has created its own per-app policy_manager_impl.
      */
     virtual void load_security_policies(policy_manager_impl& _pm) const = 0;
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     virtual const std::string& get_network() const = 0;
 

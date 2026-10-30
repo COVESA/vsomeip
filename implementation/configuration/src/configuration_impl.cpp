@@ -260,7 +260,6 @@ bool configuration_impl::load(const std::string& _name) {
     VSOMEIP_INFO << "Parsed vsomeip configuration in " << std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count()
                  << "ms";
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     // Compile all security policies into a single shared base.  Each per-app
     // policy_manager_impl will copy the compiled state via init_from_base()
     policy_base_ = std::make_shared<policy_manager_impl>();
@@ -278,7 +277,6 @@ bool configuration_impl::load(const std::string& _name) {
             policy_base_->load(e);
         }
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     is_loaded_ = true;
 
@@ -325,14 +323,12 @@ void configuration_impl::load_optional() {
         VSOMEIP_WARNING << "Reading of configuration file \"" << f << "\" failed. Configuration may be incomplete.";
     }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     // Append the optional security policies to the shared base.
     if (policy_base_ && !is_security_external()) {
         for (const auto& e : its_optional_elements) {
             policy_base_->load(e);
         }
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     optional_loaded_ = true;
 
@@ -348,7 +344,6 @@ void configuration_impl::load_optional() {
                  << std::chrono::duration_cast<std::chrono::milliseconds>(end - begin).count() << "ms";
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
 void configuration_impl::lazy_load_security(const std::string& _client_host, policy_manager_impl& _pm) const {
 
     std::string its_folder = _pm.get_policy_extension_path(_client_host);
@@ -400,7 +395,6 @@ void configuration_impl::lazy_load_security(const std::string& _client_host, pol
 void configuration_impl::load_security_policies(policy_manager_impl& _pm) const {
     _pm.init_from_base(*policy_base_);
 }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 bool configuration_impl::check_routing_credentials(client_t _client, const vsomeip_sec_client_t& _sec_client) const {
     if (_client != get_id(routing_.host_.name_)) {

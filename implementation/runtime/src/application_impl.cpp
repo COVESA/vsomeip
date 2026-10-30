@@ -120,9 +120,7 @@ bool application_impl::init() {
     // Create per-app policy manager and security, then load policies from the shared config
     policy_manager_ = std::make_shared<policy_manager_impl>();
     security_ = std::make_shared<security>(policy_manager_);
-#ifndef VSOMEIP_DISABLE_SECURITY
     configuration_->load_security_policies(*policy_manager_);
-#endif
 
     // Set security mode
     if (configuration_->is_security_enabled()) {
@@ -1160,12 +1158,7 @@ std::shared_ptr<configuration> application_impl::get_configuration() const {
 }
 
 std::shared_ptr<policy_manager> application_impl::get_policy_manager() const {
-#ifndef VSOMEIP_DISABLE_SECURITY
     return policy_manager_;
-#else
-    VSOMEIP_WARNING_P << "Manager is not available when security is disabled.";
-    return nullptr;
-#endif
 }
 
 std::shared_ptr<policy_manager_impl> application_impl::get_policy_manager_impl() const {
@@ -1868,33 +1861,19 @@ bool application_impl::update_service_configuration(service_t _service, instance
 
 void application_impl::update_security_policy_configuration(uint32_t _uid, uint32_t _gid, ::std::shared_ptr<policy> _policy,
                                                             std::shared_ptr<payload> _payload, const security_update_handler_t& _handler) {
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_uid;
-    (void)_gid;
-    (void)_policy;
-    (void)_payload;
-    (void)_handler;
-#else
     if (!routing_app_) {
         VSOMEIP_ERROR_P << "only intended to be called by application acting as routing manager host";
     } else {
         routing_app_->update_security_policy_configuration(_uid, _gid, _policy, _payload, _handler);
     }
-#endif // VSOMEIP_DISABLE_SECURITY
 }
 
 void application_impl::remove_security_policy_configuration(uint32_t _uid, uint32_t _gid, const security_update_handler_t& _handler) {
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_uid;
-    (void)_gid;
-    (void)_handler;
-#else
     if (!routing_app_) {
         VSOMEIP_ERROR_P << "only intended to be called by application acting as routing manager host";
     } else {
         routing_app_->remove_security_policy_configuration(_uid, _gid, _handler);
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 }
 
 void application_impl::subscribe_with_debounce(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,

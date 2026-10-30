@@ -234,11 +234,9 @@ public:
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     bool update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                               const std::shared_ptr<payload>& _payload, const security_update_handler_t& _handler);
     bool remove_security_policy_configuration(uid_t _uid, gid_t _gid, const security_update_handler_t& _handler);
-#endif
 
     void lazy_load(std::string_view _client_host);
 

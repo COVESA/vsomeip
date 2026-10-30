@@ -183,7 +183,7 @@ endif ()
 
 # Security / Policy handling
 if (DISABLE_SECURITY)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DVSOMEIP_DISABLE_SECURITY")
+    message(WARNING "DISABLE_SECURITY is no longer supported and is ignored, please remove this option")
 endif ()
 
 option(VSOMEIP_DISABLE_ENV_VARS "Disable vulnerable environment variables loading for security hardening" OFF)

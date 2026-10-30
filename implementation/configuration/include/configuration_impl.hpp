@@ -82,10 +82,8 @@ public:
 
     bool load(const std::string& _name);
     void load_optional();
-#ifndef VSOMEIP_DISABLE_SECURITY
     void lazy_load_security(const std::string& _client_host, policy_manager_impl& _pm) const;
     void load_security_policies(policy_manager_impl& _pm) const;
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     const std::string& get_network() const;
 

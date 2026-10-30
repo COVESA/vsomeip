@@ -25,11 +25,7 @@ namespace vsomeip_v3 {
 
 struct configuration_element;
 
-class VSOMEIP_IMPORT_EXPORT policy_manager_impl
-#ifndef VSOMEIP_DISABLE_SECURITY
-    : public policy_manager
-#endif // !VSOMEIP_DISABLE_SECURITY
-{
+class VSOMEIP_IMPORT_EXPORT policy_manager_impl : public policy_manager {
 public:
     enum class policy_loaded_e : uint8_t {
         POLICY_PATH_FOUND_AND_LOADED = 0x0,
@@ -39,7 +35,6 @@ public:
 
     policy_manager_impl();
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     // policy_manager interface
     std::shared_ptr<policy> create_policy() const;
     void print_policy(const std::shared_ptr<policy>& _policy) const;
@@ -72,6 +67,7 @@ public:
     // one application never become visible to another one, or to the base.
     // Call this instead of re-reading raw config elements for every new application.
     void init_from_base(const policy_manager_impl& _base);
+    void set_routing_credentials(uid_t _uid, gid_t _gid, const std::string& _name);
     std::string get_security_config_folder(const std::string& its_folder) const;
     std::string get_policy_extension_path_unlocked(const std::string& _client_host) const;
 
@@ -90,7 +86,6 @@ private:
     void load_interval_set(const boost::property_tree::ptree& _tree, boost::icl::interval_set<T_>& _range, bool _exclude_margins = false);
     void load_security_update_whitelist(const configuration_element& _element);
     void load_security_policy_extensions(const configuration_element& _element);
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 public:
     bool is_enabled() const;
@@ -98,7 +93,6 @@ public:
 
     bool check_credentials(client_t _client, const vsomeip_sec_client_t* _sec_client);
     bool check_routing_credentials(const vsomeip_sec_client_t* _sec_client) const;
-    void set_routing_credentials(uid_t _uid, gid_t _gid, const std::string& _name);
 
     bool is_client_allowed(const vsomeip_sec_client_t* _sec_client, service_t _service, instance_t _instance, method_t _method,
                            bool _is_request_service = false) const;
@@ -109,7 +103,6 @@ private:
 #pragma warning(push)
 #pragma warning(disable : 4251)
 #endif
-#ifndef VSOMEIP_DISABLE_SECURITY
     mutable std::shared_mutex any_client_policies_mutex_;
     std::vector<std::shared_ptr<policy>> any_client_policies_;
 
@@ -136,7 +129,6 @@ private:
     std::map<std::string, std::pair<std::string, std::map<std::string, bool>>> policy_extension_paths_;
 
     bool check_routing_credentials_;
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     bool is_configured_;
 

@@ -64,7 +64,6 @@ void routing_application::set_routing_state(routing_state_internal_e _routing_st
     routing_->set_routing_state(_routing_state);
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
 void routing_application::update_security_policy_configuration(uint32_t _uid, uint32_t _gid, ::std::shared_ptr<policy> _policy,
                                                                std::shared_ptr<payload> _payload,
                                                                const security_update_handler_t& _handler) const {
@@ -75,7 +74,6 @@ void routing_application::remove_security_policy_configuration(uint32_t _uid, ui
                                                                const security_update_handler_t& _handler) const {
     routing_->remove_security_policy_configuration(_uid, _gid, _handler);
 }
-#endif // VSOMEIP_DISABLE_SECURITY
 
 void routing_application::register_message_acceptance_handler(const message_acceptance_handler_t& _handler) const {
     routing_->register_message_acceptance_handler(_handler);

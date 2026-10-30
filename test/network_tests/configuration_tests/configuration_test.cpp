@@ -450,7 +450,7 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
     EXPECT_EQ(15001u + 16, its_configuration->get_max_message_size_reliable("10.10.10.11", 7778));
 
     // security
-#if !defined(VSOMEIP_DISABLE_SECURITY) && !defined(__QNX__)
+#if !defined(__QNX__)
     vsomeip_sec_client_t its_x123_x456 = utility::create_uds_client(0x123, 0x456, 0);
 
     EXPECT_TRUE(its_configuration->check_routing_credentials(0x5588, its_x123_x456));
@@ -620,7 +620,7 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
             boost::icl::discrete_interval<vsomeip::service_t>(its_third_service, its_third_service, boost::icl::interval_bounds::closed()),
             its_instances_methods);
     EXPECT_FALSE(its_pm->is_policy_update_allowed(1000, _policy));
-#endif // !VSOMEIP_DISABLE_SECURITY
+#endif // !__QNX__
 
     // TCP connection setting:
     // max TCP connect time / max allowed number of aborted TCP endpoint restarts until forced

@@ -56,11 +56,9 @@ public:
 
     void set_routing_state(routing_state_internal_e _routing_state) const;
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     void update_security_policy_configuration(uint32_t _uid, uint32_t _gid, std::shared_ptr<policy> _policy,
                                               std::shared_ptr<payload> _payload, const security_update_handler_t& _handler) const;
     void remove_security_policy_configuration(uint32_t _uid, uint32_t _gid, const security_update_handler_t& _handler) const;
-#endif
 
     void register_message_acceptance_handler(const message_acceptance_handler_t& _handler) const;
     void register_sd_acceptance_handler(const sd_acceptance_handler_t& _handler) const;

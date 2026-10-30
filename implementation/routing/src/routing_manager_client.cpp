@@ -1299,9 +1299,7 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
         return;
     }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     bool is_internal_policy_update = false;
-#endif
     switch (its_id) {
     case protocol::id_e::ASSIGN_CLIENT_ACK_ID: {
         if (protocol::assign_client_ack_data its_data;
@@ -1379,7 +1377,6 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
         }
         return;
     }
-#ifndef VSOMEIP_DISABLE_SECURITY
     case protocol::id_e::UPDATE_SECURITY_POLICY_INT_ID:
         is_internal_policy_update = true;
         [[fallthrough]];
@@ -1452,7 +1449,6 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
         }
         return;
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
     default:
         VSOMEIP_ERROR_P << "Unknown router command " << its_id << ", memory: " << utility::dump(_data, _size);
         return;
@@ -2176,8 +2172,6 @@ void routing_manager_client::send_get_offered_services_info(client_t _client, of
     }
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
-
 void routing_manager_client::on_update_security_credentials(std::vector<std::pair<uid_t, gid_t>> const& _credentials) {
     for (const auto& c : _credentials) {
         std::shared_ptr<policy> its_policy(std::make_shared<policy>());
@@ -2220,7 +2214,6 @@ bool routing_manager_client::apply_security_policy_update(protocol::update_secur
     get_policy_manager()->update_security_policy(its_uid, its_gid, its_policy);
     return true;
 }
-#endif
 
 void routing_manager_client::on_client_assign_ack(
         const client_t& _client, const session_t _session, bool _is_tcp,
@@ -2234,14 +2227,12 @@ void routing_manager_client::on_client_assign_ack(
     host_->set_client(_client);
     host_->set_session(_session);
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     // Bundled with the ack (rather than sent separately beforehand as UPDATE_SECURITY_POLICY_INT_ID)
     // so the client's id is already assigned by the time it applies them. No response is sent back
     // for these: this is the client's own initial state
     for (auto const& its_update : _requester_policy_updates) {
         apply_security_policy_update(its_update, true);
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     {
         std::scoped_lock its_cp_lock{consumer_mutex_, provider_mutex_};
@@ -2364,13 +2355,15 @@ void routing_manager_client::debounce_create_sender_done() {
 }
 
 void routing_manager_client::lazy_load(const std::string& _client_host) {
-#if !defined(VSOMEIP_DISABLE_SECURITY) && (defined(__linux__))
+#if defined(__linux__)
     std::scoped_lock lock{lazy_load_mtx_};
     if (configuration_->is_security_enabled() && !configuration_->is_security_external()) {
         auto& pm = *get_policy_manager();
         configuration_->lazy_load_security(_client_host, pm);
         configuration_->lazy_load_security(env_, pm); // necessary for lazy loading from inside android container
     }
+#else
+    (void)_client_host;
 #endif
     // The routing client has no need to store this data.
     // This data is better kept at the endpoint

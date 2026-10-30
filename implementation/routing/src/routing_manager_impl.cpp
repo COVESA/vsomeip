@@ -3438,7 +3438,6 @@ void routing_manager_impl::send_expired_subscription(client_t _offering_client, 
     }
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
 bool routing_manager_impl::update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                                                 const std::shared_ptr<payload>& _payload,
                                                                 const security_update_handler_t& _handler) {
@@ -3449,7 +3448,6 @@ bool routing_manager_impl::remove_security_policy_configuration(uid_t _uid, gid_
 
     return stub_->remove_security_policy_configuration(_uid, _gid, _handler);
 }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 bool routing_manager_impl::insert_event_statistics(service_t _service, instance_t _instance, method_t _method, length_t _length,
                                                    uint32_t _forwarded) {
