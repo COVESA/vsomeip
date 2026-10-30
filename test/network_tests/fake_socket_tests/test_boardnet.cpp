@@ -341,6 +341,80 @@ TEST_F(test_boardnet_helper, local_offer_rejected_when_already_offered_remotely)
     ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
 }
 
+TEST_F(test_boardnet_helper, stop_offer_of_rejected_local_offer_keeps_remote_provider) {
+
+    start_all_apps();
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_two_server_->offer(boardnet_interface_);
+    ecu_one_client_->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+    ASSERT_TRUE(subscribe_to_event(ecu_one_client_));
+
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::OFFER_SERVICE_ID, socket_role::server));
+
+    ecu_one_server->stop_offer(service_instance_);
+    // Same connection, so the router has handled the STOP_OFFER once this request is answered.
+    ecu_one_server->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_server));
+
+    ecu_two_server_->send_event(offered_event_, {0x15, 0x36});
+    message_checker const expected_event{std::nullopt, service_instance_, offered_event_.event_id_,
+                                         vsomeip::message_type_e::MT_NOTIFICATION, std::vector<uint8_t>({0x15, 0x36})};
+    EXPECT_TRUE(ecu_one_client_->message_record_.wait_for(expected_event)) << ecu_one_client_->message_record_;
+    EXPECT_TRUE(await_service(ecu_one_client_));
+}
+
+TEST_F(test_boardnet_helper, rejected_local_offer_is_accepted_after_stop_offer_once_remote_is_gone) {
+
+    start_all_apps();
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_two_server_->offer(boardnet_interface_);
+    ecu_one_client_->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::OFFER_SERVICE_ID, socket_role::server));
+
+    // The rejected local offer does not take over.
+    ecu_two_server_->stop_offer(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
+
+    ecu_one_server->stop_offer(service_instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::STOP_OFFER_SERVICE_ID, socket_role::server));
+
+    ecu_one_server->offer(boardnet_interface_);
+    EXPECT_TRUE(await_service(ecu_one_client_));
+}
+
+TEST_F(test_boardnet_helper, repeated_stop_offer_reaches_the_router_once) {
+
+    start_all_apps();
+    auto record = command_record::create();
+    set_custom_command_handler(ecu_one_server_name_, router_one_name_, record->create_collector(ecu_one_server_name_), socket_role::client);
+    set_custom_command_handler(router_one_name_, ecu_one_server_name_, record->create_collector(ecu_one_server_name_), socket_role::server);
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_one_client_->request_service(service_instance_);
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+
+    ecu_one_server->stop_offer(service_instance_);
+    ecu_one_server->stop_offer(service_instance_);
+    ecu_one_server->stop_offer(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
+
+    // Same connection, so the earlier stop-offers have been handled once the re-offer is visible.
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+    EXPECT_EQ(record->count(protocol::id_e::STOP_OFFER_SERVICE_ID), 1u) << *record;
+}
+
 TEST_F(test_boardnet_helper, subscription_without_own_offer) {
     // Regression test for race condition where a subscription nack is sent due to service info not being ready to accept remote
     // subscriptioins. This occured with previous implementation that controlled if remote subscriptions were able to be accecpted if the

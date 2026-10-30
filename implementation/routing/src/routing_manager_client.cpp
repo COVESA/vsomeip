@@ -302,8 +302,6 @@ void routing_manager_client::stop_offer_service(client_t _client, service_t _ser
 
     (void)_client;
     std::scoped_lock its_lock(provider_mutex_);
-    stop_offer_service_base(_client, _service, _instance, _major, _minor, its_lock);
-    clear_remote_subscriber_count(_service, _instance, its_lock);
 
     // order matters:
     // 1. Remove the offer from the set,
@@ -312,7 +310,12 @@ void routing_manager_client::stop_offer_service(client_t _client, service_t _ser
     // but have not removed the offer when REGISTERED is entered
 
     protocol::service_data offer_data{.key_ = {.service = _service, .instance = _instance, .major = _major}, .minor_version_ = _minor};
-    offered_services_.remove(offer_data);
+    if (!offered_services_.remove(offer_data)) {
+        VSOMEIP_WARNING_P << "Service " << offer_data << " is not offered ~> ignoring stop-offer";
+        return;
+    }
+    stop_offer_service_base(_client, _service, _instance, _major, _minor, its_lock);
+    clear_remote_subscriber_count(_service, _instance, its_lock);
 
     // No cleanup of the provided-event registrations here: stopping the offer does not un-offer the
     // events (that is stop_offer_event), and their stored major records what the host was told - a
