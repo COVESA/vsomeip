@@ -1400,8 +1400,9 @@ void service_discovery_impl::process_serviceentry(std::shared_ptr<serviceentry_i
         // erase subscriptions
         subscribed_.erase({its_service, its_instance, its_major});
         if (!is_suspended_) {
+            // explicit StopOffer: the peer is alive, so pending messages are still sent
             host_->del_routing_info(its_service, its_instance, its_major, (its_reliable_port != ILLEGAL_PORT),
-                                    (its_unreliable_port != ILLEGAL_PORT), true);
+                                    (its_unreliable_port != ILLEGAL_PORT), true, std::nullopt, true);
         }
     }
 }

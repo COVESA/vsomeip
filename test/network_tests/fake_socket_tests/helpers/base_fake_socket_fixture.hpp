@@ -176,6 +176,23 @@ struct base_fake_socket_fixture : ::testing::Test {
     void set_ignore_connections(std::string const& _app_name, bool _ignore_connections);
 
     /**
+     * @see socket_manager::hold_connections()
+     **/
+    void hold_connections(boost::asio::ip::tcp::endpoint const& _ep);
+
+    /**
+     * @see socket_manager::await_held_connection()
+     **/
+    [[nodiscard]] bool await_held_connection(boost::asio::ip::tcp::endpoint const& _ep,
+                                             std::chrono::milliseconds _timeout = std::chrono::seconds(3));
+
+    /**
+     * @see socket_manager::release_held_connections()
+     **/
+    void release_held_connections(boost::asio::ip::tcp::endpoint const& _ep,
+                                  std::optional<boost::system::error_code> _error = std::nullopt);
+
+    /**
      * @see socket_manager::delay_message_processing()
      **/
     [[nodiscard]] bool delay_message_processing(std::string const& _client, std::string const& _server, bool _delay,

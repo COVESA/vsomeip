@@ -157,7 +157,7 @@ public:
                                                    ttl_t _ttl, const boost::asio::ip::address& _reliable_address, uint16_t _reliable_port,
                                                    const boost::asio::ip::address& _unreliable_address, uint16_t _unreliable_port);
     void del_routing_info(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable, bool _has_unreliable,
-                          bool _trigger_availability, std::optional<disconnect_reason_e> _reason = std::nullopt);
+                          bool _trigger_availability, std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false);
     /// @return false if the routing info is currently being modified and the check must be retried.
     bool update_routing_info(std::chrono::milliseconds _elapsed);
     bool has_remote_routing_info(service_t _service, instance_t _instance, major_version_t _major) const;
@@ -219,7 +219,7 @@ private:
     // Callers hold remote_routing_info_mutex_.
     void del_routing_info_unlocked(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
                                    bool _has_unreliable, bool _trigger_availability,
-                                   std::optional<disconnect_reason_e> _reason = std::nullopt);
+                                   std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false);
     void expire_subscriptions_unlocked(const boost::asio::ip::address& _address, const port_range_t& _range, bool _reliable);
     [[nodiscard]] expired_offers_t expire_services_unlocked(const boost::asio::ip::address& _address, const port_range_t& _range,
                                                             bool _reliable);

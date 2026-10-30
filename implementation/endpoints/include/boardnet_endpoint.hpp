@@ -10,6 +10,8 @@
 
 #include <boost/asio/ip/address.hpp>
 
+#include "../../utility/include/async.hpp"
+
 #include <vector>
 
 namespace vsomeip_v3 {
@@ -27,6 +29,15 @@ public:
      * @param _due_to_error if true, we are stopping due to an error - do not bother with graceful closure/ensuring message delivery/etc
      */
     virtual void stop(bool _due_to_error) = 0;
+    /**
+     * @brief Stop endpoint once the messages already handed to it are sent
+     *
+     * Used when the last requester releases the service. Only client endpoints drain for now; server endpoints
+     * return an empty hook.
+     *
+     * @return hook that completes once the endpoint has closed: drained, failed, or stopped by stop()
+     */
+    virtual async::hook stop_after_drain() = 0;
     virtual void restart(bool _force = false) = 0;
     virtual void start_if_closed() = 0;
 

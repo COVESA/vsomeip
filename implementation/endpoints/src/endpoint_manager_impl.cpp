@@ -92,12 +92,15 @@ void endpoint_manager_impl::finish_stop() {
     for (std::shared_ptr<boardnet_endpoint>& endpoint : endpoints) {
         endpoint->stop(false);
     }
+    // released endpoints that are still draining: close right away, the shutdown does not wait for them
+    close_draining_client_endpoints();
 
     // clear endpoints (and related state)
     {
         std::scoped_lock its_lock{endpoint_mutex_};
 
         client_endpoints_.clear();
+        draining_client_endpoints_.clear();
         server_endpoints_.clear();
         service_instances_.clear();
         service_instances_multicast_.clear();
@@ -410,18 +413,19 @@ void endpoint_manager_impl::clear_client_endpoints(service_t _service, instance_
         std::scoped_lock its_lock(endpoint_mutex_);
         its_removed = remove_client_endpoint_unlocked(_service, _instance, _major, _reliable);
     }
-    stop_client_endpoint(its_removed, _reliable, _disconnect);
+    // released by its last requester: send what it already accepted before closing
+    stop_client_endpoint(its_removed, _reliable, _disconnect, true);
 }
 
 void endpoint_manager_impl::clear_remote_service(service_t _service, instance_t _instance, major_version_t _major, bool _reliable,
-                                                 std::optional<disconnect_reason_e> _disconnect) {
+                                                 std::optional<disconnect_reason_e> _disconnect, bool _drain) {
     removed_client_endpoint_t its_removed;
     {
         std::scoped_lock its_lock(endpoint_mutex_);
         clear_remote_service_info_unlocked(_service, _instance, _major, _reliable);
         its_removed = remove_client_endpoint_unlocked(_service, _instance, _major, _reliable);
     }
-    stop_client_endpoint(its_removed, _reliable, _disconnect);
+    stop_client_endpoint(its_removed, _reliable, _disconnect, _drain);
 }
 
 endpoint_manager_impl::removed_client_endpoint_t
@@ -509,13 +513,47 @@ endpoint_manager_impl::remove_client_endpoint_unlocked(service_t _service, insta
 }
 
 void endpoint_manager_impl::stop_client_endpoint(const removed_client_endpoint_t& _removed, bool _reliable,
-                                                 std::optional<disconnect_reason_e> _disconnect) {
+                                                 std::optional<disconnect_reason_e> _disconnect, bool _drain) {
     if (!_removed.endpoint_) {
         return;
     }
-    release_used_client_port(_removed.remote_address_, _removed.remote_port_, _reliable, _removed.local_port_);
-
-    _removed.endpoint_->stop(_disconnect == disconnect_reason_e::CONNECTION_LOST);
+    if (_drain && _disconnect != disconnect_reason_e::CONNECTION_LOST) {
+        {
+            std::scoped_lock its_lock(endpoint_mutex_);
+            draining_client_endpoints_.insert(_removed.endpoint_);
+        }
+        auto its_on_closed = _removed.endpoint_->stop_after_drain();
+        // not drained in time: force-close, which still completes its_on_closed
+        its_on_closed
+                .when_not_within(std::chrono::milliseconds(VSOMEIP_CLIENT_STOP_DRAIN_TIMEOUT),
+                                 [weak_endpoint = std::weak_ptr<boardnet_endpoint>(_removed.endpoint_),
+                                  its_remote_address = _removed.remote_address_, its_remote_port = _removed.remote_port_,
+                                  its_local_port = _removed.local_port_, _reliable] {
+                                     if (auto its_endpoint = weak_endpoint.lock(); its_endpoint) {
+                                         VSOMEIP_WARNING_P << "Client endpoint not drained within " << VSOMEIP_CLIENT_STOP_DRAIN_TIMEOUT
+                                                           << "ms, closing it, remote: " << its_remote_address.to_string() << ":"
+                                                           << its_remote_port << ", local port: " << its_local_port
+                                                           << ", reliable: " << std::boolalpha << _reliable;
+                                         its_endpoint->stop(true);
+                                     }
+                                 })
+                .then([weak_self = weak_from_this(), weak_endpoint = std::weak_ptr<boardnet_endpoint>(_removed.endpoint_),
+                       its_remote_address = _removed.remote_address_, its_remote_port = _removed.remote_port_,
+                       its_local_port = _removed.local_port_, _reliable] {
+                    if (auto self = weak_self.lock(); self) {
+                        // expired: destroyed, so no longer in the draining set
+                        if (auto its_endpoint = weak_endpoint.lock(); its_endpoint) {
+                            std::scoped_lock its_lock(self->endpoint_mutex_);
+                            self->draining_client_endpoints_.erase(its_endpoint);
+                        }
+                        // released only once closed: a new endpoint on the same port would hit the same 5-tuple
+                        self->release_used_client_port(its_remote_address, its_remote_port, _reliable, its_local_port);
+                    }
+                });
+    } else {
+        _removed.endpoint_->stop(_disconnect == disconnect_reason_e::CONNECTION_LOST);
+        release_used_client_port(_removed.remote_address_, _removed.remote_port_, _reliable, _removed.local_port_);
+    }
 }
 
 void endpoint_manager_impl::find_or_create_multicast_endpoint(service_t _service, instance_t _instance, major_version_t _major,
@@ -1373,6 +1411,20 @@ void endpoint_manager_impl::suspend() {
         if (auto its_endpoint = its_weak.lock()) {
             its_endpoint->stop(false);
         }
+    }
+
+    // released endpoints that are still draining must not send into the suspend
+    close_draining_client_endpoints();
+}
+
+void endpoint_manager_impl::close_draining_client_endpoints() {
+    std::vector<std::shared_ptr<boardnet_endpoint>> its_draining;
+    {
+        std::scoped_lock its_lock{endpoint_mutex_};
+        its_draining.assign(draining_client_endpoints_.begin(), draining_client_endpoints_.end());
+    }
+    for (const auto& its_endpoint : its_draining) {
+        its_endpoint->stop(true);
     }
 }
 

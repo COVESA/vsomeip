@@ -422,6 +422,11 @@ void socket_manager::connect(boost::asio::ip::tcp::endpoint const& _ep, fake_tcp
         if (connections_to_ignore_.count(acc_name) > 0) {
             return;
         }
+        if (connections_to_hold_.count(_ep) > 0) {
+            held_connections_[_ep].push_back({_ep, _connecting.weak_from_this(), std::move(_handler)});
+            held_connections_cv_.notify_all();
+            return;
+        }
 
         // is external connection
         if (_ep.address() != _connecting.local_endpoint().address()) {
@@ -579,6 +584,41 @@ void socket_manager::set_ignore_connections(std::string const& _app_name, bool _
         connections_to_ignore_.insert(_app_name);
     } else {
         connections_to_ignore_.erase(_app_name);
+    }
+}
+
+void socket_manager::hold_connections(boost::asio::ip::tcp::endpoint const& _ep) {
+    auto const lock = std::scoped_lock(mtx_);
+    connections_to_hold_.insert(_ep);
+}
+
+bool socket_manager::await_held_connection(boost::asio::ip::tcp::endpoint const& _ep, std::chrono::milliseconds _timeout) {
+    auto lock = std::unique_lock(mtx_);
+    return held_connections_cv_.wait_for(lock, _timeout, [&] {
+        auto const it = held_connections_.find(_ep);
+        return it != held_connections_.end() && !it->second.empty();
+    });
+}
+
+void socket_manager::release_held_connections(boost::asio::ip::tcp::endpoint const& _ep, std::optional<boost::system::error_code> _error) {
+    std::vector<held_connection> its_held;
+    {
+        auto const lock = std::scoped_lock(mtx_);
+        connections_to_hold_.erase(_ep);
+        if (auto const it = held_connections_.find(_ep); it != held_connections_.end()) {
+            its_held.swap(it->second);
+        }
+    }
+    for (auto& its_connection : its_held) {
+        auto its_socket = std::dynamic_pointer_cast<fake_tcp_socket_handle>(its_connection.socket_.lock());
+        if (!its_socket) {
+            continue;
+        }
+        if (_error) {
+            its_connection.handler_(*_error);
+        } else {
+            connect(its_connection.endpoint_, *its_socket, std::move(its_connection.handler_));
+        }
     }
 }
 

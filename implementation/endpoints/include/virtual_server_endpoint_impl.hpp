@@ -26,6 +26,7 @@ public:
     bool is_established_or_connected() const;
     void set_established(bool _established);
     void set_connected(bool _connected);
+    async::hook stop_after_drain();
 
     bool send(const byte_t* _data, uint32_t _size);
     bool send_to(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size);

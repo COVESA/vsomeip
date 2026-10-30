@@ -91,6 +91,12 @@ void server_endpoint_impl<Protocol>::set_connected(bool _connected) {
 }
 
 template<typename Protocol>
+async::hook server_endpoint_impl<Protocol>::stop_after_drain() {
+    // TODO: implement draining of server endpoints
+    return {};
+}
+
+template<typename Protocol>
 bool server_endpoint_impl<Protocol>::send(const uint8_t* _data, uint32_t _size) {
     endpoint_type its_target;
     bool is_valid_target(false);

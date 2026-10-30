@@ -37,13 +37,16 @@ client_endpoint_impl<Protocol>::client_endpoint_impl(const std::shared_ptr<board
     connect_timer_{_io}, connect_timeout_{VSOMEIP_DEFAULT_CONNECT_TIMEOUT}, state_{cei_state_e::CLOSED}, reconnect_counter_{0},
     reconnect_start_time_{}, connecting_timer_{_io}, connecting_timeout_{VSOMEIP_DEFAULT_CONNECTING_TIMEOUT},
     train_{std::make_shared<train>()}, dispatch_timer_{_io}, has_last_departure_{false}, queue_size_{0}, was_not_connected_{false},
-    is_sending_{false}, strand_(_io) {
+    is_sending_{false}, stop_mode_{stop_mode_e::RUNNING}, strand_(_io) {
     this->local_ = _local;
     recreate_socket();
 }
 
 template<typename Protocol>
-client_endpoint_impl<Protocol>::~client_endpoint_impl() { }
+client_endpoint_impl<Protocol>::~client_endpoint_impl() {
+    // a drain must complete even if the endpoint is destroyed before its socket was closed
+    notify_closed();
+}
 
 template<typename Protocol>
 void client_endpoint_impl<Protocol>::recreate_socket() {
@@ -132,12 +135,51 @@ void client_endpoint_impl<Protocol>::set_connected(bool _connected) {
 
 template<typename Protocol>
 void client_endpoint_impl<Protocol>::stop(bool _due_to_error) {
+    stop_internal(_due_to_error, false);
+}
+
+template<typename Protocol>
+async::hook client_endpoint_impl<Protocol>::stop_after_drain() {
+    return stop_internal(false, true);
+}
+
+template<typename Protocol>
+void client_endpoint_impl<Protocol>::notify_closed() {
+    std::scoped_lock its_lock(mutex_);
+    if (on_closed_) {
+        on_closed_.fire();
+        on_closed_ = {};
+    }
+}
+
+template<typename Protocol>
+async::hook client_endpoint_impl<Protocol>::stop_internal(bool _due_to_error, bool _drain) {
+    async::hook its_on_closed;
+    bool its_drain(false);
     {
         std::scoped_lock its_lock(mutex_);
+        if (_drain) {
+            on_closed_ = async::trigger(this->io_);
+            its_on_closed = on_closed_.get_hook();
+        }
         endpoint_impl<Protocol>::sending_blocked_ = true;
-        // delete unsent messages
-        queue_.clear();
-        queue_size_ = 0;
+        cancel_dispatch_timer();
+        move_trains_to_queue();
+        // CLOSED: waiting for the next connect attempt, nothing will be sent
+        if (_drain && !_due_to_error && state_ != cei_state_e::CLOSED && !queue_.empty()) {
+            // the socket is closed by send_cbk once the queue is empty, or by a later stop();
+            // while connecting, connect_cbk starts sending
+            its_drain = true;
+            stop_mode_ = stop_mode_e::DRAINING;
+            if (is_established_or_connected() && !is_sending_) {
+                auto its_entry = get_front();
+                is_sending_ = true;
+                boost::asio::dispatch(strand_, std::bind(&client_endpoint_impl::send_queued, this->shared_from_this(), its_entry));
+            }
+        } else {
+            stop_mode_ = stop_mode_e::STOPPED;
+            discard_queue_unlocked();
+        }
     }
     {
         std::scoped_lock its_lock(connect_timer_mutex_);
@@ -145,8 +187,33 @@ void client_endpoint_impl<Protocol>::stop(bool _due_to_error) {
     }
     connect_timeout_ = VSOMEIP_DEFAULT_CONNECT_TIMEOUT;
 
-    // bind to strand as stop() might be called from different thread
-    boost::asio::dispatch(strand_, std::bind(&client_endpoint_impl::close_socket, this->shared_from_this(), false, _due_to_error));
+    if (!its_drain) {
+        // bind to strand as stop() might be called from different thread
+        boost::asio::dispatch(strand_, [self = this->shared_from_this(), _due_to_error] { self->close_socket(false, _due_to_error); });
+    }
+    return its_on_closed;
+}
+
+template<typename Protocol>
+void client_endpoint_impl<Protocol>::on_queue_drained_unlocked() {
+
+    is_sending_ = false;
+    if (stop_mode_ == stop_mode_e::DRAINING) {
+        stop_mode_ = stop_mode_e::STOPPED;
+        // post: close_socket may wait for the send buffer and must not run under mutex_
+        boost::asio::post(strand_, [self = this->shared_from_this()] { self->close_socket(false, false); });
+    }
+}
+
+template<typename Protocol>
+bool client_endpoint_impl<Protocol>::abort_drain_unlocked() {
+
+    if (stop_mode_ != stop_mode_e::DRAINING) {
+        return false;
+    }
+    stop_mode_ = stop_mode_e::STOPPED;
+    discard_queue_unlocked();
+    return true;
 }
 
 template<typename Protocol>
@@ -394,6 +461,18 @@ template<typename Protocol>
 void client_endpoint_impl<Protocol>::connect_cbk(boost::system::error_code const& _error) {
 
     if (_error == boost::asio::error::operation_aborted || endpoint_impl<Protocol>::sending_blocked_) {
+        {
+            std::scoped_lock its_lock(mutex_);
+            if (!_error && stop_mode_ == stop_mode_e::DRAINING && !queue_.empty()) {
+                // stopped while connecting: send what is queued, without notifying the host
+                set_connected(true);
+                auto its_entry = get_front();
+                is_sending_ = true;
+                boost::asio::dispatch(strand_, std::bind(&client_endpoint_impl::send_queued, this->shared_from_this(), its_entry));
+                return;
+            }
+            abort_drain_unlocked();
+        }
         VSOMEIP_WARNING_P << "Endpoint stopped, remote: " << get_remote_information() << ", endpoint > " << this << " socket state > "
                           << to_string(state_.load());
         close_socket(false, false);
@@ -580,8 +659,12 @@ void client_endpoint_impl<Protocol>::close_socket(bool _recreate_socket, bool _d
     }
 #endif
 
-    std::scoped_lock its_lock(socket_mutex_);
-    close_socket_unlocked(_recreate_socket);
+    {
+        std::scoped_lock its_lock(socket_mutex_);
+        close_socket_unlocked(_recreate_socket);
+    }
+    // any close of a stopped endpoint completes stop_after_drain()
+    notify_closed();
 }
 
 template<typename Protocol>
@@ -790,6 +873,38 @@ void client_endpoint_impl<Protocol>::start_dispatch_timer(const std::chrono::ste
     dispatch_timer_.expires_after(std::chrono::duration_cast<std::chrono::steady_clock::duration>(its_offset));
 #endif
     dispatch_timer_.async_wait(std::bind(&client_endpoint_impl<Protocol>::flush_cbk, this->shared_from_this(), std::placeholders::_1));
+}
+
+template<typename Protocol>
+void client_endpoint_impl<Protocol>::move_trains_to_queue() {
+
+    for (const auto& [its_departure, its_trains] : dispatched_trains_) {
+        for (const auto& its_train : its_trains) {
+            if (!its_train->buffer_->empty()) {
+                queue_size_ += its_train->buffer_->size();
+                queue_.emplace_back(its_train->buffer_, 0);
+            }
+        }
+    }
+    dispatched_trains_.clear();
+
+    if (!train_->buffer_->empty()) {
+        queue_size_ += train_->buffer_->size();
+        queue_.emplace_back(train_->buffer_, 0);
+        train_->reset();
+    }
+}
+
+template<typename Protocol>
+void client_endpoint_impl<Protocol>::discard_queue_unlocked() {
+
+    if (!queue_.empty()) {
+        VSOMEIP_WARNING_P << "Discarding " << queue_.size() << " queued message(s) (" << queue_size_
+                          << " bytes), remote: " << get_remote_information() << ", endpoint > " << this << " socket state > "
+                          << to_string(state_.load());
+    }
+    queue_.clear();
+    queue_size_ = 0;
 }
 
 template<typename Protocol>

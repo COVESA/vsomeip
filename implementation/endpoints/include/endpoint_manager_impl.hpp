@@ -69,8 +69,10 @@ public:
     /**
      * @brief Stop and drop the client endpoints of a remote service that no other service still uses.
      *
+     * Used when the last requester releases the service: the endpoints first send what they already accepted.
+     *
      * @param _disconnect the endpoint disconnect that triggered the removal, if any. A lost connection stops the
-     *        endpoint as erroneous; a plain removal (stop offer, TTL expiry, suspend) stops it gracefully.
+     *        endpoint as erroneous, without draining.
      */
     void clear_client_endpoints(service_t _service, instance_t _instance, major_version_t _major, bool _reliable,
                                 std::optional<disconnect_reason_e> _disconnect);
@@ -78,10 +80,12 @@ public:
      * @brief Clears the remote service info and the client endpoints, atomically.
      *
      * Clearing both separately would let a concurrent find_or_create_remote_client() recreate a client endpoint from the
-     * remote service info in between.
+     * remote service info in between. Used when the remote service goes away (stop offer, TTL expiry, suspend).
+     * @param _drain true on an explicit StopOffer: the endpoint may still hold messages of released services sharing it,
+     * so they are sent before closing. Otherwise the client endpoints are stopped right away and pending messages are discarded.
      */
     void clear_remote_service(service_t _service, instance_t _instance, major_version_t _major, bool _reliable,
-                              std::optional<disconnect_reason_e> _disconnect);
+                              std::optional<disconnect_reason_e> _disconnect, bool _drain = false);
     void find_or_create_multicast_endpoint(service_t _service, instance_t _instance, major_version_t _major,
                                            const boost::asio::ip::address& _sender, const boost::asio::ip::address& _address,
                                            uint16_t _port);
@@ -157,8 +161,11 @@ private:
     /// @return the removed client endpoint, if no other service still uses it.
     removed_client_endpoint_t remove_client_endpoint_unlocked(service_t _service, instance_t _instance, major_version_t _major,
                                                               bool _reliable);
+    /// Must be called without holding endpoint_mutex_. Stops (RST) released endpoints that are still draining.
+    void close_draining_client_endpoints();
     /// Must be called without holding endpoint_mutex_.
-    void stop_client_endpoint(const removed_client_endpoint_t& _removed, bool _reliable, std::optional<disconnect_reason_e> _disconnect);
+    void stop_client_endpoint(const removed_client_endpoint_t& _removed, bool _reliable, std::optional<disconnect_reason_e> _disconnect,
+                              bool _drain = false);
     std::shared_ptr<boardnet_endpoint> create_remote_client(service_t _service, instance_t _instance, major_version_t _major,
                                                             bool _reliable);
     std::shared_ptr<boardnet_endpoint> create_client_endpoint(const boost::asio::ip::address& _address, uint16_t _local_port,
@@ -201,6 +208,8 @@ private:
     using client_endpoint_key_t = std::tuple<boost::asio::ip::address, uint16_t, bool, partition_id_t>;
     using client_endpoints_t = std::map<client_endpoint_key_t, std::shared_ptr<boardnet_endpoint>>;
     client_endpoints_t client_endpoints_;
+    // released client endpoints that still send what they accepted; owned here until they report closed
+    std::set<std::shared_ptr<boardnet_endpoint>> draining_client_endpoints_;
 
     // (service, major) -> instance per endpoint
     std::map<std::pair<service_t, major_version_t>, std::map<boardnet_endpoint*, instance_t>> service_instances_;

@@ -109,6 +109,9 @@
 #define VSOMEIP_UDP_CLOSE_SEND_BUFFER_CHECK_PERIOD      10 // ms
 #define VSOMEIP_UDP_CLOSE_SEND_BUFFER_RETRIES           (100 / VSOMEIP_UDP_CLOSE_SEND_BUFFER_CHECK_PERIOD) // Retry for 100ms
 
+// maximum time a stopped boardnet client endpoint keeps its socket open to send queued messages
+#define VSOMEIP_CLIENT_STOP_DRAIN_TIMEOUT               1000 // ms
+
 // wait-on-close for local communication
 #define VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_CHECK_PERIOD    10 // ms
 #define VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_RETRIES         (100 / VSOMEIP_LOCAL_CLOSE_SEND_BUFFER_CHECK_PERIOD) // Retry for 100ms

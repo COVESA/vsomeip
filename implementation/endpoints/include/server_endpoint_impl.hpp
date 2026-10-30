@@ -78,6 +78,7 @@ public:
     bool is_established_or_connected() const;
     void set_established(bool _established);
     void set_connected(bool _connected);
+    async::hook stop_after_drain();
     bool send(const uint8_t* _data, uint32_t _size);
     bool send(const std::vector<byte_t>& _cmd_header, const byte_t* _data, uint32_t _size);
 

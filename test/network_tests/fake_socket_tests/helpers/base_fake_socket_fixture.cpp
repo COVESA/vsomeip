@@ -166,6 +166,19 @@ void base_fake_socket_fixture::set_ignore_connections(std::string const& _app_na
     socket_manager_->set_ignore_connections(_app_name, _ignore_connections);
 }
 
+void base_fake_socket_fixture::hold_connections(boost::asio::ip::tcp::endpoint const& _ep) {
+    socket_manager_->hold_connections(_ep);
+}
+
+bool base_fake_socket_fixture::await_held_connection(boost::asio::ip::tcp::endpoint const& _ep, std::chrono::milliseconds _timeout) {
+    return socket_manager_->await_held_connection(_ep, _timeout);
+}
+
+void base_fake_socket_fixture::release_held_connections(boost::asio::ip::tcp::endpoint const& _ep,
+                                                        std::optional<boost::system::error_code> _error) {
+    socket_manager_->release_held_connections(_ep, _error);
+}
+
 [[nodiscard]] bool base_fake_socket_fixture::delay_message_processing(std::string const& _client, std::string const& _server, bool _delay,
                                                                       socket_role _role) {
     return socket_manager_->delay_message_processing(_client, _server, _delay, _role);

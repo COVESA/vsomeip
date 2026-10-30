@@ -1746,14 +1746,15 @@ routing_manager_impl::add_routing_info(service_t _service, instance_t _instance,
 }
 
 void routing_manager_impl::del_routing_info(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
-                                            bool _has_unreliable, bool _trigger_availability, std::optional<disconnect_reason_e> _reason) {
+                                            bool _has_unreliable, bool _trigger_availability, std::optional<disconnect_reason_e> _reason,
+                                            bool _drain) {
     std::scoped_lock its_lock{remote_routing_info_mutex_};
-    del_routing_info_unlocked(_service, _instance, _major, _has_reliable, _has_unreliable, _trigger_availability, _reason);
+    del_routing_info_unlocked(_service, _instance, _major, _has_reliable, _has_unreliable, _trigger_availability, _reason, _drain);
 }
 
 void routing_manager_impl::del_routing_info_unlocked(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
                                                      bool _has_unreliable, bool _trigger_availability,
-                                                     std::optional<disconnect_reason_e> _reason) {
+                                                     std::optional<disconnect_reason_e> _reason, bool _drain) {
 
     std::shared_ptr<serviceinfo> its_info(find_service(_service, _instance, _major));
     if (!its_info) {
@@ -1813,10 +1814,10 @@ void routing_manager_impl::del_routing_info_unlocked(service_t _service, instanc
     }
 
     if (_has_reliable) {
-        ep_mgr_impl_->clear_remote_service(_service, _instance, _major, true, _reason);
+        ep_mgr_impl_->clear_remote_service(_service, _instance, _major, true, _reason, _drain);
     }
     if (_has_unreliable) {
-        ep_mgr_impl_->clear_remote_service(_service, _instance, _major, false, _reason);
+        ep_mgr_impl_->clear_remote_service(_service, _instance, _major, false, _reason, _drain);
     }
 
     ep_mgr_impl_->clear_multicast_endpoints(_service, _instance, _major);
@@ -1857,7 +1858,7 @@ bool routing_manager_impl::update_routing_info(std::chrono::milliseconds _elapse
 
         for (const auto& its_expired : its_expired_offers) {
             const auto& [service, instance, major] = its_expired.offer_;
-            del_routing_info_unlocked(service, instance, major, true, true, true);
+            del_routing_info_unlocked(service, instance, major, true, true, true, std::nullopt, true);
             VSOMEIP_INFO_P << "Update_routing_info: elapsed=" << _elapsed.count() << " : delete service/instance " << hex4(service) << "."
                            << hex4(instance);
         }

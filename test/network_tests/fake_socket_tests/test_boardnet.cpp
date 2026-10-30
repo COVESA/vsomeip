@@ -1821,6 +1821,323 @@ TEST_F(length_field_too_big, direct_consume_multicast) {
     ASSERT_TRUE(router_one_->availability_record_.wait_for_last(service_availability::available(interface_udp_.instance_)));
 }
 
+struct release_after_fire_and_forget : public base_fake_socket_fixture {
+    interface interface_tcp_{0x901a, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_udp_{0x901b, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_UNRELIABLE}}};
+    // reliable port shared with interface_tcp_: both services use the same client endpoint
+    interface interface_tcp_shared_{0x901c, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+
+    method_t method_ = 0x0004;
+    std::vector<unsigned char> payload_{0xca, 0xfe};
+    request request_tcp_{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, payload_};
+    request request_udp_{interface_udp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, false, payload_};
+
+    ecu_setup ecu_one_{"ecu_one", boardnet::ecu_one_config, *socket_manager_};
+    ecu_setup ecu_two_{
+            "ecu_two",
+            with_interfaces(with_interfaces(boardnet::ecu_two_config, {interface_tcp_, interface_udp_}), {interface_tcp_shared_}),
+            *socket_manager_};
+
+    [[nodiscard]] port_t provider_tcp_port(service_instance _si) const {
+        for (auto const& svc : ecu_two_.config().services_) {
+            if (svc.si_ == _si && svc.reliable_port_) {
+                return svc.reliable_port_->port_;
+            }
+        }
+        throw std::logic_error{"service has no configured reliable port"};
+    }
+    boost::asio::ip::tcp::endpoint const provider_tcp_{ecu_two_.config().unicast_ip_, provider_tcp_port(interface_tcp_.instance_)};
+
+    std::string const client_name_{"ecu_one_client"};
+    app* client_{};
+    app* server_{};
+
+    // _router_requests: the router's own app is the requester; it skips the client-side availability check
+    void start(interface const& _interface, bool _await_availability = true, bool _router_requests = false) {
+        ecu_one_.add_app(client_name_);
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_two_.start_apps();
+        ecu_one_.start_apps();
+
+        server_ = ecu_two_.router_;
+        client_ = _router_requests ? ecu_one_.router_ : ecu_one_.apps_[client_name_];
+        ASSERT_TRUE(server_ && server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+        ASSERT_TRUE(client_ && client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+        server_->offer(_interface);
+        client_->request_service(_interface.instance_);
+        if (_await_availability) {
+            ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+        }
+    }
+};
+
+// The sole requester sends a REQUEST_NO_RETURN and releases the service while it is still batched.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_before_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, udp_request_delivered_before_release) {
+    start(interface_udp_);
+
+    client_->send_request(request_udp_);
+    client_->release_service(interface_udp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+// Same method twice within the retention time: two trains are pending at release.
+TEST_F(release_after_fire_and_forget, tcp_two_requests_delivered_before_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_, payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, udp_two_requests_delivered_before_release) {
+    start(interface_udp_);
+
+    client_->send_request(request_udp_);
+    client_->send_request(request_udp_);
+    client_->release_service(interface_udp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_, payload_})) << server_->message_record_;
+}
+
+// A write is still in flight when the release arrives.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_with_write_in_flight) {
+    start(interface_tcp_);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: stop() sees a write in flight
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(client_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client));
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+}
+
+// The router's connection to the provider is still being set up when the release arrives.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_when_released_while_connecting) {
+    hold_connections(provider_tcp_);
+    start(interface_tcp_, false, true);
+    ASSERT_TRUE(await_held_connection(provider_tcp_));
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    release_held_connections(provider_tcp_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, tcp_request_discarded_when_connect_fails_while_draining) {
+    hold_connections(provider_tcp_);
+    start(interface_tcp_, false, true);
+    ASSERT_TRUE(await_held_connection(provider_tcp_));
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    release_held_connections(provider_tcp_, boost::asio::error::connection_refused);
+
+    EXPECT_FALSE(server_->wait_for_messages({payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// A response that arrives while the released endpoint is still draining is not forwarded.
+TEST_F(release_after_fire_and_forget, tcp_response_dropped_while_draining) {
+    start(interface_tcp_);
+
+    request const its_request{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, true, payload_};
+    std::promise<void> respond;
+    std::shared_future<void> const respond_future = respond.get_future().share();
+    server_->answer_request(its_request, [respond_future] {
+        respond_future.wait_for(std::chrono::seconds(3));
+        return std::vector<unsigned char>{0x01};
+    });
+
+    // the request is delivered, but its send_cbk is held: the drain stays open
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(its_request);
+    ASSERT_TRUE(server_->message_record_.wait_for_any(
+            message_checker{std::nullopt, interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, payload_}));
+
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(client_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    respond.set_value();
+
+    message_checker const response{std::nullopt, interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_RESPONSE,
+                                   std::vector<unsigned char>{0x01}};
+    EXPECT_FALSE(client_->message_record_.wait_for_any(response, std::chrono::milliseconds(500))) << client_->message_record_;
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client));
+}
+
+// Suspend is not a release: what is still queued is discarded right away.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_discarded_on_suspend) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_.instance_)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint would still hold it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_FALSE(server_->wait_for_messages({first.payload_, second.payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// The released service shares its endpoint with another one: the StopOffer of that one drains it.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_delivered_on_stop_offer_of_shared_endpoint) {
+    ASSERT_EQ(provider_tcp_port(interface_tcp_.instance_), provider_tcp_port(interface_tcp_shared_.instance_));
+    start(interface_tcp_, true, true);
+    server_->offer(interface_tcp_shared_);
+    client_->request_service(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_tcp_shared_.instance_)));
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    // the endpoint stays: interface_tcp_shared_ still uses it
+    client_->release_service(interface_tcp_.instance_);
+    server_->stop_offer(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_shared_.instance_)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint still holds it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+}
+
+// Same as above, but the last service on the shared endpoint goes away by TTL expiry instead of a StopOffer.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_delivered_on_ttl_expiry_of_shared_endpoint) {
+    ASSERT_EQ(provider_tcp_port(interface_tcp_.instance_), provider_tcp_port(interface_tcp_shared_.instance_));
+    ecu_two_.config().service_discovery_.ttl_ = 1;
+    auto provider_sd_gate = someip_gate::create();
+    ASSERT_TRUE(set_udp_data_pipe({ecu_two_.sd_endpoint(), ecu_two_.router_name_}, udp_party::any(), provider_sd_gate->get_data_pipe()));
+    start(interface_tcp_, true, true);
+    server_->offer(interface_tcp_shared_);
+    client_->request_service(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_tcp_shared_.instance_)));
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    // the endpoint stays: interface_tcp_shared_ still uses it
+    client_->release_service(interface_tcp_.instance_);
+    // no more offers: interface_tcp_shared_ expires
+    provider_sd_gate->block(true);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_shared_.instance_),
+                                                            std::chrono::seconds(5)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint still holds it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+    provider_sd_gate->block(false);
+}
+
+// A suspend force-closes an endpoint that is still draining after a release.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_on_suspend) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: the release leaves the endpoint draining with second queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    client_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    // false once the endpoint has closed the connection; a draining endpoint would still hold it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_FALSE(server_->wait_for_messages({first.payload_, second.payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// Stopping the routing manager force-closes an endpoint that is still draining after a release.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_on_routing_stop) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+
+    // first is delivered, but its send_cbk is held: after the release the endpoint keeps draining
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    ecu_one_.router_->stop();
+
+    // below the 1 s drain timeout: only a force-close passes
+    EXPECT_TRUE(drop_watch.wait(std::chrono::milliseconds(500)));
+}
+
+// A draining endpoint whose send never completes is closed once the drain timeout expires.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_after_drain_timeout) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+
+    // first is delivered, but its send_cbk is held: the endpoint keeps draining
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_FALSE(drop_watch.wait(std::chrono::milliseconds(500)));
+    EXPECT_TRUE(drop_watch.wait(std::chrono::milliseconds(1500)));
+}
+
+// Control: without the release the request is delivered.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_without_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
 struct interface_manipulation : public base_fake_socket_fixture {
 
     std::vector<event_spec> const event_specs_both_{{0x8001, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE},

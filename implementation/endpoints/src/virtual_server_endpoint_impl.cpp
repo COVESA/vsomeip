@@ -49,6 +49,10 @@ void virtual_server_endpoint_impl::set_connected(bool _connected) {
     (void)_connected;
 }
 
+async::hook virtual_server_endpoint_impl::stop_after_drain() {
+    return {};
+}
+
 bool virtual_server_endpoint_impl::send(const byte_t* _data, uint32_t _size) {
     (void)_data;
     (void)_size;

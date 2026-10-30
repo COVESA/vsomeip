@@ -429,6 +429,11 @@ void tcp_client_endpoint_impl::receive_cbk(boost::system::error_code const& _err
         // endpoint was stopped
         return;
     }
+    if (stop_mode_ != stop_mode_e::RUNNING) {
+        VSOMEIP_INFO_P << "Endpoint stopped, dropping " << _bytes << " received bytes, remote: " << get_address_port_remote()
+                       << ", endpoint > " << this;
+        return;
+    }
 
     std::unique_lock its_lock(socket_mutex_);
 
@@ -739,7 +744,7 @@ void tcp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             update_last_departure();
 
             if (queue_.empty()) {
-                is_sending_ = false;
+                on_queue_drained_unlocked();
             } else {
                 auto its_entry = get_front();
                 if (its_entry.first) {
@@ -752,7 +757,11 @@ void tcp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
     } else {
         is_sending_ = false;
 
-        if (_error == boost::asio::error::operation_aborted) {
+        if (abort_drain_unlocked()) {
+            VSOMEIP_WARNING_P << "Send error while draining stopped endpoint (" << _error.value() << "): " << _error.message()
+                              << ", remote: " << get_remote_information() << ", endpoint > " << this;
+            close_socket(false, true);
+        } else if (_error == boost::asio::error::operation_aborted) {
             // endpoint was stopped
             close_socket(false, false);
         } else {

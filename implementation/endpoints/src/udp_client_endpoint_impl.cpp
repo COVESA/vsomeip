@@ -169,6 +169,10 @@ void udp_client_endpoint_impl::start() {
 }
 
 void udp_client_endpoint_impl::restart(bool _force) {
+    if (sending_blocked_) {
+        VSOMEIP_INFO_P << "Not restarting stopped endpoint, remote: " << get_address_port_remote() << ", endpoint > " << this;
+        return;
+    }
     if (!_force && state_ == cei_state_e::CONNECTING) {
         return;
     }
@@ -267,6 +271,11 @@ void udp_client_endpoint_impl::receive_cbk(boost::system::error_code const& _err
                                            std::shared_ptr<message_buffer_t> _recv_buffer) {
     if (_error == boost::asio::error::operation_aborted) {
         // endpoint was stopped
+        return;
+    }
+    if (stop_mode_ != stop_mode_e::RUNNING) {
+        VSOMEIP_INFO_P << "Endpoint stopped, dropping " << _bytes << " received bytes, remote: " << get_address_port_remote()
+                       << ", endpoint > " << this;
         return;
     }
 
@@ -426,7 +435,7 @@ void udp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             update_last_departure();
 
             if (queue_.empty()) {
-                is_sending_ = false;
+                on_queue_drained_unlocked();
             } else {
                 auto its_entry = get_front();
                 if (its_entry.first) {
@@ -435,6 +444,18 @@ void udp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             }
         }
         return;
+    }
+
+    bool its_drain_aborted(false);
+    {
+        std::scoped_lock its_lock(mutex_);
+        its_drain_aborted = abort_drain_unlocked();
+    }
+    if (its_drain_aborted) {
+        VSOMEIP_WARNING_P << "Send error while draining stopped endpoint (" << _error.value() << "): " << _error.message()
+                          << ", remote: " << get_remote_information() << ", endpoint > " << this;
+        is_sending_ = false;
+        close_socket(false, true);
     } else if (_error == boost::asio::error::broken_pipe) {
         bool stopping(false);
         {

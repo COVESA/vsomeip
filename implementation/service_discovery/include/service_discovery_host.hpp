@@ -63,10 +63,11 @@ public:
 
     /**
      * @param _reason the disconnect reason that triggered the removal, if any.
+     * @param _drain true on an explicit StopOffer: client endpoints send their pending messages before closing.
      */
     virtual void del_routing_info(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
                                   bool _has_unreliable, bool _trigger_availability,
-                                  std::optional<disconnect_reason_e> _reason = std::nullopt) = 0;
+                                  std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false) = 0;
 
     /// @return false if the routing info is currently being modified and the check must be retried.
     virtual bool update_routing_info(std::chrono::milliseconds _elapsed) = 0;

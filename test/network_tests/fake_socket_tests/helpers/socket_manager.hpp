@@ -188,6 +188,24 @@ public:
     void set_ignore_connections(std::string const& _app_name, bool _ignore_connections);
 
     /**
+     * Holds every TCP connection attempt towards _ep until release_held_connections() is called.
+     **/
+    void hold_connections(boost::asio::ip::tcp::endpoint const& _ep);
+
+    /**
+     * Waits until at least one connection attempt towards _ep is held.
+     **/
+    [[nodiscard]] bool await_held_connection(boost::asio::ip::tcp::endpoint const& _ep,
+                                             std::chrono::milliseconds _timeout = std::chrono::seconds(3));
+
+    /**
+     * Stops holding connection attempts towards _ep and completes the held ones,
+     * either by connecting them or, if _error is set, by failing them with _error.
+     **/
+    void release_held_connections(boost::asio::ip::tcp::endpoint const& _ep,
+                                  std::optional<boost::system::error_code> _error = std::nullopt);
+
+    /**
      * Adds the provided ip address to the group of ips that should not be able to connect
      * to outside networks.
      * Used to simulate a loss of network interface.
@@ -632,6 +650,13 @@ private:
         std::shared_ptr<data_pipe> pipe_;
     };
 
+    /// A connection attempt parked by hold_connections(), completed by release_held_connections().
+    struct held_connection {
+        boost::asio::ip::tcp::endpoint endpoint_;
+        std::weak_ptr<fake_socket_handle> socket_;
+        connect_handler handler_;
+    };
+
     /// Must be called with mtx_ held. Returns the app name owning the socket bound to _ep, if any.
     /// The resolved handle is appended to _keep_alive, which the caller must declare before taking
     /// mtx_: cannot hold mtx_ while destroying handle!
@@ -688,6 +713,9 @@ private:
     std::map<boost::asio::ip::address, bool> block_udp_messages_;
     std::vector<udp_pipe_rule> udp_pipe_rules_;
     std::set<std::string> connections_to_ignore_;
+    std::set<boost::asio::ip::tcp::endpoint> connections_to_hold_;
+    std::map<boost::asio::ip::tcp::endpoint, std::vector<held_connection>> held_connections_;
+    std::condition_variable held_connections_cv_;
     std::set<boost::asio::ip::address> ignored_networks_;
     std::set<std::string> fail_on_bind_;
     std::set<std::string> fail_on_uds_bind_;
