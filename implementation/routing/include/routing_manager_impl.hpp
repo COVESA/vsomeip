@@ -318,7 +318,7 @@ private:
 
     bool is_suppress_event(service_t _service, instance_t _instance, event_t _event) const;
 
-    void init_service_info(service_t _service, instance_t _instance, major_version_t _major, bool _is_local_service);
+    void init_server_endpoints(service_t _service, instance_t _instance, major_version_t _major);
 
     std::shared_ptr<boardnet_endpoint> create_remote_client(service_t _service, instance_t _instance, bool _reliable, client_t _client);
 

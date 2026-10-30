@@ -1513,42 +1513,37 @@ bool routing_manager_impl::is_acl_message_allowed(boardnet_endpoint* _receiver, 
 ///////////////////////////////////////////////////////////////////////////////
 // PRIVATE
 ///////////////////////////////////////////////////////////////////////////////
-void routing_manager_impl::init_service_info(service_t _service, instance_t _instance, major_version_t _major, bool _is_local_service) {
+void routing_manager_impl::init_server_endpoints(service_t _service, instance_t _instance, major_version_t _major) {
     std::shared_ptr<serviceinfo> its_info = find_service(_service, _instance, _major);
     if (!its_info) {
-        VSOMEIP_ERROR_P << "Couldn't find serviceinfo for service: [" << hex4(_service) << "." << hex4(_instance) << "."
-                        << static_cast<int>(_major) << "] is_local_service=" << _is_local_service;
+        VSOMEIP_ERROR_P << "Could not find serviceinfo for [" << versioned_service_instance_t{_service, _instance, _major} << "]";
         return;
     }
-    if (configuration_) {
-        // Create server endpoints for local services only
-        if (_is_local_service) {
-            const bool is_someip = configuration_->is_someip(_service, _instance);
-            uint16_t its_reliable_port = configuration_->get_reliable_port(_service, _instance, _major);
-            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_service, _instance, _major);
-            if (ILLEGAL_PORT != its_reliable_port) {
-                auto its_reliable_endpoint =
-                        ep_mgr_impl_->find_or_create_server_endpoint(its_reliable_port, true, is_someip, _service, _instance, _major);
-                if (its_reliable_endpoint) {
-                    its_info->set_endpoint(its_reliable_endpoint, true);
-                }
-            }
-            if (ILLEGAL_PORT != its_unreliable_port) {
-                auto its_unreliable_endpoint =
-                        ep_mgr_impl_->find_or_create_server_endpoint(its_unreliable_port, false, is_someip, _service, _instance, _major);
-                if (its_unreliable_endpoint) {
-                    its_info->set_endpoint(its_unreliable_endpoint, false);
-                }
-            }
 
-            if (ILLEGAL_PORT == its_reliable_port && ILLEGAL_PORT == its_unreliable_port) {
-                VSOMEIP_INFO << "Port configuration missing for [" << hex4(_service) << "." << hex4(_instance) << "]. Service is internal.";
-            }
-            its_info->set_endpoint_requirements(ILLEGAL_PORT != its_reliable_port, ILLEGAL_PORT != its_unreliable_port);
+    // Create server endpoints for local services only
+    const bool is_someip = configuration_->is_someip(_service, _instance);
+    uint16_t its_reliable_port = configuration_->get_reliable_port(_service, _instance, _major);
+    uint16_t its_unreliable_port = configuration_->get_unreliable_port(_service, _instance, _major);
+    if (ILLEGAL_PORT != its_reliable_port) {
+        VSOMEIP_INFO_P << "Offering [" << versioned_service_instance_t{_service, _instance, _major} << "] on tcp:" << its_reliable_port;
+
+        auto its_reliable_endpoint =
+                ep_mgr_impl_->find_or_create_server_endpoint(its_reliable_port, true, is_someip, _service, _instance, _major);
+        if (its_reliable_endpoint) {
+            its_info->set_endpoint(its_reliable_endpoint, true);
         }
-    } else {
-        VSOMEIP_ERROR << "Missing vsomeip configuration.";
     }
+    if (ILLEGAL_PORT != its_unreliable_port) {
+        VSOMEIP_INFO_P << "Offering [" << versioned_service_instance_t{_service, _instance, _major} << "] on udp:" << its_unreliable_port;
+
+        auto its_unreliable_endpoint =
+                ep_mgr_impl_->find_or_create_server_endpoint(its_unreliable_port, false, is_someip, _service, _instance, _major);
+        if (its_unreliable_endpoint) {
+            its_info->set_endpoint(its_unreliable_endpoint, false);
+        }
+    }
+
+    its_info->set_endpoint_requirements(ILLEGAL_PORT != its_reliable_port, ILLEGAL_PORT != its_unreliable_port);
 }
 
 void routing_manager_impl::remove_local(client_t _client) {
@@ -1625,9 +1620,9 @@ routing_manager_impl::add_routing_info(service_t _service, instance_t _instance,
         }
 
         its_info = create_service_info(_service, _instance, _major, _minor, _ttl, is_local);
-        // init_service_info() only creates server endpoints, which a purely remote entry does not have.
+        // init_server_endpoints() only creates server endpoints, which a purely remote entry does not have.
         if (is_local) {
-            init_service_info(_service, _instance, _major, is_local);
+            init_server_endpoints(_service, _instance, _major);
         }
     } else if (its_info->is_local()) {
         // We received a service info for a service which is already offered locally
@@ -2761,7 +2756,7 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
 
             for (const auto& [expiry, entry] : last_stop_offer_) {
                 if (entry.second) {
-                    init_service_info(entry.first.service, entry.first.instance, entry.first.major, true);
+                    init_server_endpoints(entry.first.service, entry.first.instance, entry.first.major);
                 }
             }
 
@@ -2884,7 +2879,7 @@ void routing_manager_impl::init_pending_services() {
     std::scoped_lock its_lock(pending_sd_offers_mutex_);
     if (!pending_sd_offers_.empty()) {
         for (auto [service, instance, major] : pending_sd_offers_) {
-            init_service_info(service, instance, major, true);
+            init_server_endpoints(service, instance, major);
         }
         pending_sd_offers_.clear();
 
@@ -4246,7 +4241,7 @@ void routing_manager_impl::offer_remote_service(service_t _service, instance_t _
                                                 bool _external_routing_ready) {
     {
         if (_external_routing_ready) {
-            init_service_info(_service, _instance, _major, true);
+            init_server_endpoints(_service, _instance, _major);
         } else {
             std::scoped_lock its_lock_inner(pending_sd_offers_mutex_);
             pending_sd_offers_.insert(versioned_service_instance_t{_service, _instance, _major});
