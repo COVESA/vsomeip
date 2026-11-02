@@ -10,7 +10,6 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -25,6 +24,7 @@
 #include "e2e.hpp"
 #include "routing.hpp"
 #include "service_instance_range.hpp"
+#include "service.hpp"
 #include "trace.hpp"
 #include "../../e2e_protection/include/e2exf/config.hpp"
 #include "../../security/include/policy.hpp"
@@ -35,7 +35,6 @@ namespace vsomeip_v3 {
 namespace cfg {
 
 struct client;
-struct service;
 struct servicegroup;
 struct event;
 struct eventgroup;
@@ -330,8 +329,8 @@ private:
     void load_npdu_default_timings(const configuration_element& _element);
     void load_services(const configuration_element& _element);
     void load_service(const boost::property_tree::ptree& _tree, const std::string& _unicast_address);
-    void load_event(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    void load_eventgroup(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
+    void load_event(service& _service, const boost::property_tree::ptree& _tree);
+    void load_eventgroup(service& _service, const boost::property_tree::ptree& _tree);
 
     void load_internal_services(const configuration_element& _element);
 
@@ -361,17 +360,14 @@ private:
     void load_acceptance_data(const boost::property_tree::ptree& _tree);
     void load_activation_file_path(std::set<std::string>& _path, const boost::property_tree::ptree& _tree);
     void load_udp_receive_buffer_size(const configuration_element& _element);
-    bool load_npdu_debounce_times_configuration(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    bool load_npdu_debounce_times_for_service(const std::shared_ptr<service>& _service, bool _is_request,
-                                              const boost::property_tree::ptree& _tree);
-    void load_someip_tp(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    void load_someip_tp_for_service(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree, bool _is_request);
+    bool load_npdu_debounce_times_configuration(service& _service, const boost::property_tree::ptree& _tree);
+    bool load_npdu_debounce_times_for_service(service& _service, bool _is_request, const boost::property_tree::ptree& _tree);
+    void load_someip_tp(service& _service, const boost::property_tree::ptree& _tree);
+    void load_someip_tp_for_service(service& _service, const boost::property_tree::ptree& _tree, bool _is_request);
 
     servicegroup* find_servicegroup(const std::string& _name) const;
     std::shared_ptr<client> find_client(service_instance_t _si) const;
-    std::shared_ptr<service> find_service(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
-    std::shared_ptr<service> find_service_unlocked(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
-    std::shared_ptr<service> find_service(service_t _service, const std::string& _address, uint16_t _port) const;
+
     std::shared_ptr<eventgroup> find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const;
     bool find_port(uint16_t& _port, uint16_t _remote, bool _reliable, std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
     bool find_specific_port(uint16_t& _port, service_t _service, instance_t _instance, bool _reliable,
@@ -380,7 +376,7 @@ private:
     void set_magic_cookies_unicast_address();
 
     bool is_mandatory(const std::string& _name) const;
-    bool is_remote(const std::shared_ptr<service>& _service) const;
+    bool is_remote(const service& _service) const;
     bool is_internal_service(service_t _service, instance_t _instance) const;
     bool is_in_port_range(uint16_t _port, std::pair<uint16_t, uint16_t> _port_range) const;
 
@@ -404,8 +400,10 @@ private:
     void load_partition(const boost::property_tree::ptree& _tree);
 
 private:
-    std::mutex mutex_;
+    const service* find_service(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
+    const service* find_service(service_t _service, const std::string& _address, uint16_t _port) const;
 
+private:
     const std::string default_unicast_;
     bool is_loaded_;
     bool is_logging_loaded_;
@@ -444,11 +442,10 @@ protected:
     std::map<std::string, application_configuration> applications_;
     std::set<client_t> client_identifiers_;
 
-    mutable std::mutex services_mutex_;
-    std::map<versioned_service_instance_t, std::shared_ptr<service>> services_;
+    std::unordered_map<versioned_service_instance_t, service> services_;
 
     // (IP, port, service)
-    std::map<std::tuple<std::string, uint16_t, service_t>, std::shared_ptr<service>> services_by_ip_port_;
+    std::map<std::tuple<std::string, uint16_t, service_t>, service*> services_by_ip_port_;
 
     std::set<suppress_t> suppress_events_;
     bool is_suppress_events_enabled_;
@@ -488,8 +485,6 @@ protected:
     uint32_t buffer_shrink_threshold_;
 
     std::shared_ptr<trace> trace_;
-
-    std::unordered_set<std::string> supported_selective_addresses;
 
     std::vector<service_instance_range> internal_service_ranges_;
 

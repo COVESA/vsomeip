@@ -195,7 +195,6 @@ void configuration_impl::load_logger_configuration() {
 }
 
 bool configuration_impl::load(const std::string& _name) {
-    std::scoped_lock its_lock(mutex_);
     if (is_loaded_) {
         return true;
     }
@@ -1949,7 +1948,6 @@ void configuration_impl::load_npdu_default_timings(const configuration_element& 
 }
 
 void configuration_impl::load_services(const configuration_element& _element) {
-    std::scoped_lock its_lock(services_mutex_);
     try {
         auto its_services = _element.tree_.get_child("services");
         for (auto i = its_services.begin(); i != its_services.end(); ++i) {
@@ -1966,10 +1964,8 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
         bool use_magic_cookies(false);
         bool has_valid_major(true);
 
-        auto its_service = std::make_shared<service>(0, 0);
-        its_service->reliable_ = its_service->unreliable_ = ILLEGAL_PORT;
-        its_service->unicast_address_ = _unicast_address;
-        its_service->protocol_ = "someip";
+        service its_service;
+        its_service.unicast_address_ = _unicast_address;
 
         for (auto i = _tree.begin(); i != _tree.end(); ++i) {
             std::string its_key(i->first);
@@ -1977,18 +1973,18 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
             std::stringstream its_converter;
 
             if (its_key == "unicast") {
-                its_service->unicast_address_ = its_value;
+                its_service.unicast_address_ = its_value;
             } else if (its_key == "reliable") {
                 try {
                     its_value = i->second.get_child("port").data();
                     its_converter << its_value;
-                    its_converter >> its_service->reliable_;
+                    its_converter >> its_service.reliable_;
                 } catch (...) {
                     its_converter << its_value;
-                    its_converter >> its_service->reliable_;
+                    its_converter >> its_service.reliable_;
                 }
-                if (!its_service->reliable_) {
-                    its_service->reliable_ = ILLEGAL_PORT;
+                if (!its_service.reliable_) {
+                    its_service.reliable_ = ILLEGAL_PORT;
                 }
                 try {
                     its_value = i->second.get_child("enable-magic-cookies").data();
@@ -1998,12 +1994,12 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
                 }
             } else if (its_key == "unreliable") {
                 its_converter << its_value;
-                its_converter >> its_service->unreliable_;
-                if (!its_service->unreliable_) {
-                    its_service->unreliable_ = ILLEGAL_PORT;
+                its_converter >> its_service.unreliable_;
+                if (!its_service.unreliable_) {
+                    its_service.unreliable_ = ILLEGAL_PORT;
                 }
             } else if (its_key == "protocol") {
-                its_service->protocol_ = its_value;
+                its_service.is_someip_ = ("someip" == its_value);
             } else if (its_key == "events") {
                 load_event(its_service, i->second);
             } else if (its_key == "eventgroups") {
@@ -2021,9 +2017,9 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
                 }
 
                 if (its_key == "service") {
-                    its_converter >> its_service->service_instance_.service;
+                    its_converter >> its_service.service_instance_.service;
                 } else if (its_key == "instance") {
-                    its_converter >> its_service->service_instance_.instance;
+                    its_converter >> its_service.service_instance_.instance;
                 } else if (its_key == "major") {
                     // Read into a wider type: major_version_t is a byte, which a stream extracts as a character
                     uint32_t its_major(ANY_MAJOR);
@@ -2031,60 +2027,60 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
                     if (!(its_converter >> its_major) || its_major >= ANY_MAJOR) {
                         has_valid_major = false;
                     } else {
-                        its_service->service_instance_.major = static_cast<major_version_t>(its_major);
+                        its_service.service_instance_.major = static_cast<major_version_t>(its_major);
                     }
                 }
             }
         }
 
         if (!has_valid_major) {
-            VSOMEIP_ERROR_P << "Ignoring configuration of service [" << hex4(its_service->service_instance_.service) << "."
-                            << hex4(its_service->service_instance_.instance) << "] without a valid major version";
+            VSOMEIP_ERROR_P << "Ignoring configuration of service [" << hex4(its_service.service_instance_.service) << "."
+                            << hex4(its_service.service_instance_.instance) << "] without a valid major version";
             is_loaded = false;
         }
 
         // Accepted, but not fully supported yet
-        if (its_service->service_instance_.major != ANY_MAJOR) {
-            VSOMEIP_ERROR_P << "Configuration of service [" << its_service->service_instance_
+        if (its_service.service_instance_.major != ANY_MAJOR) {
+            VSOMEIP_ERROR_P << "Configuration of service [" << its_service.service_instance_
                             << "] defines a major version, which is not fully supported yet";
         }
 
-        if (services_.count(its_service->service_instance_) > 0) {
-            VSOMEIP_WARNING << "Multiple configurations for service [" << its_service->service_instance_ << "]";
+        if (services_.count(its_service.service_instance_) > 0) {
+            VSOMEIP_WARNING << "Multiple configurations for service [" << its_service.service_instance_ << "]";
             is_loaded = false;
         }
 
         if (is_loaded) {
-            services_[its_service->service_instance_] = its_service;
+            services_[its_service.service_instance_] = its_service;
             if (use_magic_cookies) {
-                magic_cookies_[its_service->unicast_address_].insert(its_service->reliable_);
+                magic_cookies_[its_service.unicast_address_].insert(its_service.reliable_);
             }
 
-            if (its_service->unicast_address_ == default_unicast_) {
+            if (its_service.unicast_address_ == default_unicast_) {
                 // local services
-                if (its_service->reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{unicast_.to_string(), its_service->reliable_, its_service->service_instance_.service}] =
-                            its_service;
+                if (its_service.reliable_ != ILLEGAL_PORT) {
+                    services_by_ip_port_[{unicast_.to_string(), its_service.reliable_, its_service.service_instance_.service}] =
+                            &services_[its_service.service_instance_];
                 }
-                if (its_service->unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{unicast_.to_string(), its_service->unreliable_, its_service->service_instance_.service}] =
-                            its_service;
+                if (its_service.unreliable_ != ILLEGAL_PORT) {
+                    services_by_ip_port_[{unicast_.to_string(), its_service.unreliable_, its_service.service_instance_.service}] =
+                            &services_[its_service.service_instance_];
                     // This is necessary as all udp server endpoints listen on
                     // INADDR_ANY instead of a specific address
-                    services_by_ip_port_[{boost::asio::ip::address_v4::any().to_string(), its_service->unreliable_,
-                                          its_service->service_instance_.service}] = its_service;
-                    services_by_ip_port_[{boost::asio::ip::address_v6::any().to_string(), its_service->unreliable_,
-                                          its_service->service_instance_.service}] = its_service;
+                    services_by_ip_port_[{boost::asio::ip::address_v4::any().to_string(), its_service.unreliable_,
+                                          its_service.service_instance_.service}] = &services_[its_service.service_instance_];
+                    services_by_ip_port_[{boost::asio::ip::address_v6::any().to_string(), its_service.unreliable_,
+                                          its_service.service_instance_.service}] = &services_[its_service.service_instance_];
                 }
             } else {
                 // remote services
-                if (its_service->reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{its_service->unicast_address_, its_service->reliable_, its_service->service_instance_.service}] =
-                            its_service;
+                if (its_service.reliable_ != ILLEGAL_PORT) {
+                    services_by_ip_port_[{its_service.unicast_address_, its_service.reliable_, its_service.service_instance_.service}] =
+                            &services_[its_service.service_instance_];
                 }
-                if (its_service->unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{its_service->unicast_address_, its_service->unreliable_,
-                                          its_service->service_instance_.service}] = its_service;
+                if (its_service.unreliable_ != ILLEGAL_PORT) {
+                    services_by_ip_port_[{its_service.unicast_address_, its_service.unreliable_, its_service.service_instance_.service}] =
+                            &services_[its_service.service_instance_];
                 }
             }
         }
@@ -2093,7 +2089,7 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
     }
 }
 
-void configuration_impl::load_event(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree) {
+void configuration_impl::load_event(service& _service, const boost::property_tree::ptree& _tree) {
     for (auto i = _tree.begin(); i != _tree.end(); ++i) {
         event_t its_event_id(0);
         bool its_is_field(false);
@@ -2135,33 +2131,33 @@ void configuration_impl::load_event(std::shared_ptr<service>& _service, const bo
         }
 
         if (its_event_id > 0) {
-            auto found_event = _service->events_.find(its_event_id);
-            if (found_event != _service->events_.end()) {
-                VSOMEIP_INFO << "Multiple configurations for event [" << _service->service_instance_ << "." << hex4(its_event_id) << "].";
+            auto found_event = _service.events_.find(its_event_id);
+            if (found_event != _service.events_.end()) {
+                VSOMEIP_INFO << "Multiple configurations for event [" << _service.service_instance_ << "." << hex4(its_event_id) << "].";
             } else {
                 // If event reliability type was not configured,
                 if (its_reliability == reliability_type_e::RT_UNKNOWN) {
                     const char* its_reliability_name = "RT_UNKNOWN";
-                    if (_service->unreliable_ != ILLEGAL_PORT) {
+                    if (_service.unreliable_ != ILLEGAL_PORT) {
                         its_reliability = reliability_type_e::RT_UNRELIABLE;
                         its_reliability_name = "RT_UNRELIABLE";
-                    } else if (_service->reliable_ != ILLEGAL_PORT) {
+                    } else if (_service.reliable_ != ILLEGAL_PORT) {
                         its_reliability = reliability_type_e::RT_RELIABLE;
                         its_reliability_name = "RT_RELIABLE";
                     }
-                    VSOMEIP_WARNING << "Reliability type for event [" << _service->service_instance_ << "." << hex4(its_event_id)
+                    VSOMEIP_WARNING << "Reliability type for event [" << _service.service_instance_ << "." << hex4(its_event_id)
                                     << "] was not configured Using : " << its_reliability_name;
                 }
 
                 auto its_event = std::make_shared<event>(its_event_id, its_is_field, its_reliability, its_cycle, its_change_resets_cycle,
                                                          its_update_on_change);
-                _service->events_[its_event_id] = its_event;
+                _service.events_[its_event_id] = its_event;
             }
         }
     }
 }
 
-void configuration_impl::load_eventgroup(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree) {
+void configuration_impl::load_eventgroup(service& _service, const boost::property_tree::ptree& _tree) {
     for (auto i = _tree.begin(); i != _tree.end(); ++i) {
         auto its_eventgroup = std::make_shared<eventgroup>();
         for (auto j = i->second.begin(); j != i->second.end(); ++j) {
@@ -2208,8 +2204,8 @@ void configuration_impl::load_eventgroup(std::shared_ptr<service>& _service, con
                     its_converter >> its_event_id;
                     if (0 < its_event_id) {
                         std::shared_ptr<event> its_event(nullptr);
-                        auto find_event = _service->events_.find(its_event_id);
-                        if (find_event != _service->events_.end()) {
+                        auto find_event = _service.events_.find(its_event_id);
+                        if (find_event != _service.events_.end()) {
                             its_event = find_event->second;
                         } else {
                             its_event = std::make_shared<event>(its_event_id, false, reliability_type_e::RT_UNRELIABLE,
@@ -2218,7 +2214,7 @@ void configuration_impl::load_eventgroup(std::shared_ptr<service>& _service, con
                         if (its_event) {
                             its_event->groups_.push_back(its_eventgroup);
                             its_eventgroup->events_.insert(its_event);
-                            _service->events_[its_event_id] = its_event;
+                            _service.events_[its_event_id] = its_event;
                         }
                     }
                 }
@@ -2226,7 +2222,7 @@ void configuration_impl::load_eventgroup(std::shared_ptr<service>& _service, con
         }
 
         if (its_eventgroup->id_ > 0) {
-            _service->eventgroups_[its_eventgroup->id_] = its_eventgroup;
+            _service.eventgroups_[its_eventgroup->id_] = its_eventgroup;
         }
     }
 }
@@ -2799,25 +2795,13 @@ std::string configuration_impl::get_unicast_address(service_t _service, instance
 }
 
 uint16_t configuration_impl::get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const {
-    std::scoped_lock its_lock(services_mutex_);
-    uint16_t its_reliable(ILLEGAL_PORT);
-
-    if (auto its_service = find_service_unlocked({_service, _instance}, _major); its_service) {
-        its_reliable = its_service->reliable_;
-    }
-
-    return its_reliable;
+    auto its_service = find_service({_service, _instance}, _major);
+    return its_service ? its_service->reliable_ : ILLEGAL_PORT;
 }
 
 uint16_t configuration_impl::get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const {
-    std::scoped_lock its_lock(services_mutex_);
-    uint16_t its_unreliable = ILLEGAL_PORT;
-
-    if (auto its_service = find_service_unlocked({_service, _instance}, _major); its_service) {
-        its_unreliable = its_service->unreliable_;
-    }
-
-    return its_unreliable;
+    auto its_service = find_service({_service, _instance}, _major);
+    return its_service ? its_service->unreliable_ : ILLEGAL_PORT;
 }
 
 void configuration_impl::get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target,
@@ -2863,11 +2847,10 @@ void configuration_impl::get_configured_timing_responses(service_t _service, con
 }
 
 bool configuration_impl::is_someip(service_t _service, instance_t _instance) const {
-    if (auto its_service = find_service({_service, _instance}); its_service) {
-        return (its_service->protocol_ == "someip");
-    }
-    return true; // we need to explicitely configure a service to
-                 // be something else than SOME/IP
+    auto its_service = find_service({_service, _instance});
+    // we need to explicitely configure a service to
+    // be something else than SOME/IP
+    return its_service ? its_service->is_someip_ : true;
 }
 
 bool configuration_impl::get_client_port(service_t _service, instance_t _instance, uint16_t _remote_port, bool _reliable,
@@ -3092,7 +3075,6 @@ bool configuration_impl::has_session_handling(const std::string& _name) const {
 }
 
 std::set<std::pair<service_t, instance_t>> configuration_impl::get_remote_services() const {
-    std::scoped_lock its_lock(services_mutex_);
     std::set<std::pair<service_t, instance_t>> its_remote_services;
 
     for (const auto& [key, service] : services_) {
@@ -3136,9 +3118,9 @@ void configuration_impl::trim(std::string& _s) {
     _s.erase(std::find_if(_s.rbegin(), _s.rend(), [](const auto ch) { return !std::isspace(ch); }).base(), _s.end());
 }
 
-bool configuration_impl::is_remote(const std::shared_ptr<service>& _service) const {
-    return (_service->unicast_address_ != default_unicast_ && _service->unicast_address_ != ""
-            && _service->unicast_address_ != unicast_.to_string() && _service->unicast_address_ != VSOMEIP_UNICAST_ADDRESS);
+bool configuration_impl::is_remote(const service& _service) const {
+    return (_service.unicast_address_ != default_unicast_ && _service.unicast_address_ != ""
+            && _service.unicast_address_ != unicast_.to_string() && _service.unicast_address_ != VSOMEIP_UNICAST_ADDRESS);
 }
 
 bool configuration_impl::get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address,
@@ -3178,14 +3160,14 @@ void configuration_impl::get_event_update_properties(service_t _service, instanc
                                                      std::chrono::milliseconds& _cycle, bool& _change_resets_cycle,
                                                      bool& _update_on_change) const {
 
-    const auto search = services_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR});
-    if (search != services_.end()) {
-        const auto its_events = search->second->events_;
-        const auto find_event = its_events.find(_event);
-        if (find_event != its_events.end()) {
-            _cycle = find_event->second->cycle_;
-            _change_resets_cycle = find_event->second->change_resets_cycle_;
-            _update_on_change = find_event->second->update_on_change_;
+    const auto its_service = services_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR});
+    if (its_service != services_.end()) {
+        const auto its_events = its_service->second.events_.find(_event);
+        if (its_events != its_service->second.events_.end()) {
+            const auto& find_event = its_events->second;
+            _cycle = find_event->cycle_;
+            _change_resets_cycle = find_event->change_resets_cycle_;
+            _update_on_change = find_event->update_on_change_;
             return;
         }
     }
@@ -3319,10 +3301,9 @@ bool configuration_impl::find_specific_port(uint16_t& _port, service_t _service,
 }
 
 reliability_type_e configuration_impl::get_event_reliability(service_t _service, instance_t _instance, event_t _event) const {
-    std::scoped_lock its_lock(services_mutex_);
     reliability_type_e its_reliability(reliability_type_e::RT_UNKNOWN);
 
-    if (auto its_service = find_service_unlocked({_service, _instance}); its_service) {
+    if (auto its_service = find_service({_service, _instance}); its_service) {
         if (auto its_event = its_service->events_.find(_event); its_event != its_service->events_.end()) {
             its_reliability = its_event->second->reliability_;
         }
@@ -3331,10 +3312,9 @@ reliability_type_e configuration_impl::get_event_reliability(service_t _service,
 }
 
 reliability_type_e configuration_impl::get_service_reliability(service_t _service, instance_t _instance) const {
-    std::scoped_lock its_lock(services_mutex_);
     reliability_type_e its_reliability(reliability_type_e::RT_UNKNOWN);
 
-    if (auto its_service = find_service_unlocked({_service, _instance}); its_service) {
+    if (auto its_service = find_service({_service, _instance}); its_service) {
         if (its_service->reliable_ != ILLEGAL_PORT) {
             if (its_service->unreliable_ != ILLEGAL_PORT) {
                 its_reliability = reliability_type_e::RT_BOTH;
@@ -3348,43 +3328,26 @@ reliability_type_e configuration_impl::get_service_reliability(service_t _servic
     return its_reliability;
 }
 
-std::shared_ptr<service> configuration_impl::find_service(service_instance_t _si, major_version_t _major) const {
-    std::scoped_lock its_lock(services_mutex_);
-    return find_service_unlocked(_si, _major);
-}
-
-std::shared_ptr<service> configuration_impl::find_service_unlocked(service_instance_t _si, major_version_t _major) const {
-
+const service* configuration_impl::find_service(service_instance_t _si, major_version_t _major) const {
     // The configuration of the major version itself
     if (const auto search = services_.find({_si.service, _si.instance, _major}); search != services_.end()) {
-        return search->second;
+        return &search->second;
     }
 
     // The configuration of all major versions without a configuration of their own
     if (const auto search = services_.find({_si.service, _si.instance, ANY_MAJOR}); search != services_.end()) {
-        return search->second;
+        return &search->second;
     }
 
-    // Without a major version, use the lowest configured one, as routing_manager_impl::find_service does
-    if (_major == ANY_MAJOR) {
-        if (const auto search = services_.lower_bound({_si.service, _si.instance, 0});
-            search != services_.end() && search->first.service == _si.service && search->first.instance == _si.instance) {
-            return search->second;
-        }
-    }
-
-    return std::shared_ptr<service>();
+    return nullptr;
 }
 
-std::shared_ptr<service> configuration_impl::find_service(service_t _service, const std::string& _address, uint16_t _port) const {
-
-    std::shared_ptr<service> its_service;
-
+const service* configuration_impl::find_service(service_t _service, const std::string& _address, uint16_t _port) const {
     if (auto found_service = services_by_ip_port_.find({_address, _port, _service}); found_service != services_by_ip_port_.end()) {
-        its_service = found_service->second;
+        return found_service->second;
     }
 
-    return its_service;
+    return nullptr;
 }
 
 std::shared_ptr<eventgroup> configuration_impl::find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const {
@@ -3447,8 +3410,7 @@ bool configuration_impl::is_offered_remote(service_t _service, instance_t _insta
 }
 
 bool configuration_impl::is_local_service(service_t _service, instance_t _instance) const {
-
-    if (std::shared_ptr<service> s = find_service({_service, _instance}); s && !is_remote(s)) {
+    if (auto its_service = find_service({_service, _instance}); its_service && !is_remote(*its_service)) {
         return true;
     }
     if (is_internal_service(_service, _instance)) {
@@ -4071,8 +4033,7 @@ void configuration_impl::load_activation_file_path(std::set<std::string>& _path,
     }
 }
 
-bool configuration_impl::load_npdu_debounce_times_configuration(const std::shared_ptr<service>& _service,
-                                                                const boost::property_tree::ptree& _tree) {
+bool configuration_impl::load_npdu_debounce_times_configuration(service& _service, const boost::property_tree::ptree& _tree) {
     bool is_loaded(true);
     try {
         for (const auto& i : _tree) {
@@ -4093,7 +4054,7 @@ bool configuration_impl::load_npdu_debounce_times_configuration(const std::share
     return is_loaded;
 }
 
-bool configuration_impl::load_npdu_debounce_times_for_service(const std::shared_ptr<service>& _service, bool _is_request,
+bool configuration_impl::load_npdu_debounce_times_for_service(service& _service, bool _is_request,
                                                               const boost::property_tree::ptree& _tree) {
     const std::string dtime("debounce-time");
     const std::string rtime("maximum-retention-time");
@@ -4126,9 +4087,9 @@ bool configuration_impl::load_npdu_debounce_times_for_service(const std::shared_
                     }
                 }
                 if (_is_request) {
-                    _service->debounce_times_requests_[its_method] = {its_debounce_time, its_retention_time};
+                    _service.debounce_times_requests_[its_method] = {its_debounce_time, its_retention_time};
                 } else {
-                    _service->debounce_times_responses_[its_method] = {its_debounce_time, its_retention_time};
+                    _service.debounce_times_responses_[its_method] = {its_debounce_time, its_retention_time};
                 }
             }
         }
@@ -4138,7 +4099,7 @@ bool configuration_impl::load_npdu_debounce_times_for_service(const std::shared_
     return is_loaded;
 }
 
-void configuration_impl::load_someip_tp(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree) {
+void configuration_impl::load_someip_tp(service& _service, const boost::property_tree::ptree& _tree) {
     try {
         for (const auto& i : _tree) {
             const std::string its_key(i.first);
@@ -4153,8 +4114,7 @@ void configuration_impl::load_someip_tp(const std::shared_ptr<service>& _service
     }
 }
 
-void configuration_impl::load_someip_tp_for_service(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree,
-                                                    bool _is_request) {
+void configuration_impl::load_someip_tp_for_service(service& _service, const boost::property_tree::ptree& _tree, bool _is_request) {
     try {
         std::stringstream its_converter;
         for (const auto& method : _tree) {
@@ -4209,20 +4169,20 @@ void configuration_impl::load_someip_tp_for_service(const std::shared_ptr<servic
 
             if (its_method != 0) {
                 if (_is_request) {
-                    const auto its_entry = _service->tp_client_config_.find(its_method);
-                    if (its_entry == _service->tp_client_config_.end()) {
-                        _service->tp_client_config_[its_method] = std::make_pair(its_max_segment_length, its_separation_time);
+                    const auto its_entry = _service.tp_client_config_.find(its_method);
+                    if (its_entry == _service.tp_client_config_.end()) {
+                        _service.tp_client_config_[its_method] = std::make_pair(its_max_segment_length, its_separation_time);
                     } else {
-                        VSOMEIP_ERROR_P << "SOME/IP-TP: Multiple client configurations for method [" << _service->service_instance_ << "."
+                        VSOMEIP_ERROR_P << "SOME/IP-TP: Multiple client configurations for method [" << _service.service_instance_ << "."
                                         << hex4(its_method) << "]: using (" << its_entry->second.first << ", " << its_entry->second.second
                                         << ")";
                     }
                 } else {
-                    const auto its_entry = _service->tp_service_config_.find(its_method);
-                    if (its_entry == _service->tp_service_config_.end()) {
-                        _service->tp_service_config_[its_method] = std::make_pair(its_max_segment_length, its_separation_time);
+                    const auto its_entry = _service.tp_service_config_.find(its_method);
+                    if (its_entry == _service.tp_service_config_.end()) {
+                        _service.tp_service_config_[its_method] = std::make_pair(its_max_segment_length, its_separation_time);
                     } else {
-                        VSOMEIP_ERROR_P << "SOME/IP-TP: Multiple service configurations for method [" << _service->service_instance_ << "."
+                        VSOMEIP_ERROR_P << "SOME/IP-TP: Multiple service configurations for method [" << _service.service_instance_ << "."
                                         << hex4(its_method) << "]: using (" << its_entry->second.first << ", " << its_entry->second.second
                                         << ")";
                     }
@@ -4466,24 +4426,13 @@ int configuration_impl::get_udp_receive_buffer_size() const {
 }
 
 bool configuration_impl::is_tp_client(service_t _service, instance_t _instance, method_t _method) const {
-
-    bool ret(false);
-
-    if (auto its_service = find_service({_service, _instance}); its_service) {
-        ret = (its_service->tp_client_config_.count(_method) > 0);
-    }
-
-    return ret;
+    auto its_service = find_service({_service, _instance});
+    return its_service && (its_service->tp_client_config_.count(_method) > 0);
 }
 
 bool configuration_impl::is_tp_service(service_t _service, instance_t _instance, method_t _method) const {
-
-    bool ret(false);
-    if (auto its_service = find_service({_service, _instance}); its_service) {
-        ret = (its_service->tp_service_config_.count(_method) > 0);
-    }
-
-    return ret;
+    auto its_service = find_service({_service, _instance});
+    return its_service && (its_service->tp_service_config_.count(_method) > 0);
 }
 
 void configuration_impl::get_tp_configuration(service_t _service, instance_t _instance, method_t _method, bool _is_client,

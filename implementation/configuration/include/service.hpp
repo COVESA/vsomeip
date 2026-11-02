@@ -17,20 +17,18 @@ struct event;
 struct eventgroup;
 
 struct service {
-    service() = delete;
-
-    explicit service(service_t _service, instance_t _instance) :
-        service_instance_{_service, _instance, ANY_MAJOR}, reliable_(0), unreliable_(0), protocol_("someip") { }
+    explicit service() : service_instance_{0x0000, 0x0000, ANY_MAJOR} { }
+    explicit service(service_t _service, instance_t _instance) : service_instance_{_service, _instance, ANY_MAJOR} { }
 
     // ANY_MAJOR configures all major versions without a configuration of their own
     versioned_service_instance_t service_instance_;
 
     std::string unicast_address_;
 
-    uint16_t reliable_;
-    uint16_t unreliable_;
+    uint16_t reliable_ = ILLEGAL_PORT;
+    uint16_t unreliable_ = ILLEGAL_PORT;
 
-    std::string protocol_;
+    bool is_someip_ = true;
 
     // [0] = debounce_time
     // [1] = retention_time

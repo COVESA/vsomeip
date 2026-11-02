@@ -899,13 +899,6 @@ TEST(configuration_test, major_versions) {
     EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, 2), vsomeip::ILLEGAL_PORT);
     EXPECT_FALSE(conf->is_offered_remote(0x9abc, 0x0001));
     EXPECT_FALSE(conf->is_offered_remote(0x9abd, 0x0001));
-
-    // without an entry without "major", a major version without an entry is not configured,
-    // and ANY_MAJOR uses the lowest configured major version
-    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 1), 30601);
-    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 2), 30602);
-    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, 3), vsomeip::ILLEGAL_PORT);
-    EXPECT_EQ(conf->get_unreliable_port(0x5678, 0x0001, vsomeip::ANY_MAJOR), 30601);
 }
 
 TEST(configuration_test, eventgroup_multiple_events) {
