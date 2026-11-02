@@ -173,6 +173,45 @@ struct test_concurrent_registration : base_fake_socket_fixture {
     app* routingmanagerd_{};
 };
 
+TEST_F(test_client_lifecycle, start_stop_start_with_one_application) {
+    /// check that we can start-stop-start an application
+
+    start_router();
+
+    client_ = start_client(client_name_);
+    ASSERT_NE(client_, nullptr);
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    client_->stop();
+    client_->app_state_record_.clear();
+    ASSERT_TRUE(client_->start());
+
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+}
+
+TEST_F(test_client_lifecycle, start_stop_start_with_two_applications) {
+    /// check that we can start-stop-start an application
+
+    start_router();
+
+    client_ = start_client(client_name_);
+    server_ = start_client(server_name_);
+    ASSERT_NE(client_, nullptr);
+    ASSERT_NE(server_, nullptr);
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    client_->stop();
+    server_->stop();
+    client_->app_state_record_.clear();
+    server_->app_state_record_.clear();
+    ASSERT_TRUE(client_->start());
+    ASSERT_TRUE(server_->start());
+
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+}
+
 TEST_F(test_client_lifecycle, router_consumes_field_before_service_tries_to_offer_field_is_updated_before_registration) {
 
     start_router();
