@@ -845,14 +845,7 @@ bool routing_manager_stub::offer_service_if_established(client_t _client, servic
 
 void routing_manager_stub::on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                                  minor_version_t _minor) {
-    {
-        std::scoped_lock its_lock{offerings_mutex_};
-        on_stop_offer_service_unlocked(_client, _service, _instance, _major, _minor);
-    }
-}
-
-void routing_manager_stub::on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance,
-                                                          major_version_t _major, minor_version_t _minor) {
+    std::scoped_lock its_lock{offerings_mutex_};
 
     VSOMEIP_INFO << "ON_STOP_OFFER_SERVICE(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":"
                  << static_cast<int>(_major) << "." << _minor << "]";

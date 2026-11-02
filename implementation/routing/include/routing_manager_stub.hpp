@@ -67,9 +67,6 @@ public:
                                       minor_version_t _minor, const std::shared_ptr<boardnet_endpoint>& _endpoint);
     void on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
 
-    void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                        minor_version_t _minor);
-
     void send_subscribe_ack(client_t _client, service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup,
                             event_t _event);
 

@@ -123,7 +123,6 @@ public:
 
     void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                         minor_version_t _minor, bool _call_stub);
-    void on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
 
     void on_ack_outbound_subscribe_with_multicast(service_t _service, instance_t _instance, major_version_t _major,
                                                   const boost::asio::ip::address& _sender, const boost::asio::ip::address& _address,
@@ -268,8 +267,8 @@ public:
                         epsilon_change_func_t _epsilon_change_func, bool _is_provided, bool _is_shadow, bool _is_cache_placeholder,
                         std::scoped_lock<std::mutex> const& _lck);
 
-    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major);
-    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);
+    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major,
+                                 eventgroup_t _eventgroup = ANY_EVENTGROUP);
     void unregister_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major, event_t _event,
                           bool _is_provided);
     std::set<std::shared_ptr<eventgroupinfo>> find_eventgroups(service_t _service, instance_t _instance, major_version_t _major) const;

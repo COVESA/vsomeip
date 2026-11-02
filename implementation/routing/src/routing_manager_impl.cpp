@@ -1191,12 +1191,6 @@ void routing_manager_impl::on_notification(client_t _client, service_t _service,
     }
 }
 
-void routing_manager_impl::on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                                 minor_version_t _minor) {
-    std::scoped_lock its_lock{mutex_};
-    on_stop_offer_service_unlocked(_client, _service, _instance, _major, _minor, true);
-}
-
 void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance,
                                                           major_version_t _major, minor_version_t _minor, bool _call_stub) {
 
@@ -1204,49 +1198,36 @@ void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, serv
                  << static_cast<int>(_major) << "." << _minor << "]";
     stop_offer_service_base(_client, _service, _instance, _major, _minor);
 
-    /**
-     * Hold reliable & unreliable server-endpoints from service info
-     * because if "del_routing_info" is called those entries could be freed
-     * and we can't be sure this happens synchronous when SD is active.
-     * After triggering "del_routing_info" this endpoints gets cleanup up
-     * within this method if they not longer used by any other local service.
-     */
     std::shared_ptr<serviceinfo> its_info(find_service(_service, _instance, _major));
     if (its_info) {
         std::shared_ptr<boardnet_endpoint> its_reliable_endpoint = its_info->get_endpoint(true);
         std::shared_ptr<boardnet_endpoint> its_unreliable_endpoint = its_info->get_endpoint(false);
 
         for (const auto& ep : {its_reliable_endpoint, its_unreliable_endpoint}) {
-            if (ep == nullptr) {
-                continue;
-            }
-
-            if (ep_mgr_impl_->remove_instance(_service, _major, ep.get())
+            if (ep && ep_mgr_impl_->remove_instance(_service, _major, ep.get())
                 && ep_mgr_impl_->remove_server_endpoint(ep->get_local_port(), ep->is_reliable())) {
                 ep->stop(false);
             }
         }
 
-        del_routing_info(_service, _instance, _major, its_reliable_endpoint != nullptr, its_unreliable_endpoint != nullptr, false);
+        unset_all_eventpayloads(_service, _instance, _major);
+        clear_service_info(_service, _instance, _major);
 
-        if (discovery_) {
-            if (its_info->get_major() == _major && its_info->get_minor() == _minor
-                && configuration_->is_offered_remote(_service, _instance)) {
-                if (!is_suspended()) {
-                    versioned_service_instance_t si{_service, _instance, _major};
-                    // Remove any existing entry for this service (stale window from a prior stop-offer).
-                    auto existing = std::find_if(last_stop_offer_.begin(), last_stop_offer_.end(),
-                                                 [&si](const auto& kv) { return kv.second.first == si; });
-                    if (existing != last_stop_offer_.end()) {
-                        last_stop_offer_.erase(existing);
-                    }
-                    // Record the expiry time point and insert into the ordered map.
-                    const auto expiry =
-                            std::chrono::steady_clock::now() + std::chrono::milliseconds(configuration_->get_sd_cyclic_offer_delay());
-                    last_stop_offer_.emplace(expiry, std::make_pair(si, false /*offer_pending*/));
+        if (discovery_ && configuration_->is_offered_remote(_service, _instance)) {
+            if (!is_suspended()) {
+                versioned_service_instance_t si{_service, _instance, _major};
+                // Remove any existing entry for this service (stale window from a prior stop-offer).
+                auto existing = std::find_if(last_stop_offer_.begin(), last_stop_offer_.end(),
+                                             [&si](const auto& kv) { return kv.second.first == si; });
+                if (existing != last_stop_offer_.end()) {
+                    last_stop_offer_.erase(existing);
                 }
-                discovery_->stop_offer_service(its_info);
+                // Record the expiry time point and insert into the ordered map.
+                const auto expiry =
+                        std::chrono::steady_clock::now() + std::chrono::milliseconds(configuration_->get_sd_cyclic_offer_delay());
+                last_stop_offer_.emplace(expiry, std::make_pair(si, false /*offer_pending*/));
             }
+            discovery_->stop_offer_service(its_info);
         }
 
         std::set<std::shared_ptr<eventgroupinfo>> its_eventgroup_info_set;
@@ -2623,25 +2604,15 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
             expire_subscriptions(true);
 
             VSOMEIP_INFO_P << "Stop offered services.";
-            std::vector<std::shared_ptr<serviceinfo>> _service_infos;
+            std::vector<std::shared_ptr<serviceinfo>> its_service_infos;
             // send StopOffer messages for remotely offered services on this node
-            for (const auto& [service_instance, info] : get_offered_services()) {
-                const auto& [service, instance, major] = service_instance;
-                bool has_reliable(info->get_endpoint(true) != nullptr);
-                bool has_unreliable(info->get_endpoint(false) != nullptr);
-                if (has_reliable || has_unreliable) {
-                    const client_t its_client(find_local_provider(service, instance, major));
-                    VSOMEIP_WARNING_P << "Service " << hex4(service) << "." << hex4(instance) << "." << static_cast<int>(major)
-                                      << " still offered by " << hex4(its_client);
-                }
-
+            for (const auto& [_, info] : get_offered_services()) {
                 // collect stop offers to be sent out
                 discovery_->stop_offer_service(info); // does book-keeping changes only due to stop()
-                _service_infos.push_back(info);
+                its_service_infos.push_back(info);
             }
             // send collected stop offers packed together in one ore multiple SD messages
-            discovery_->send_collected_stop_offers(_service_infos);
-            _service_infos.clear();
+            discovery_->send_collected_stop_offers(its_service_infos);
 
             {
                 std::scoped_lock its_lock{remote_subscription_state_mutex_};
@@ -3852,37 +3823,24 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
     events_[versioned_service_instance_t{_service, _instance, _major}][_notifier] = its_event;
 }
 
-void routing_manager_impl::unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major) {
-    std::set<std::shared_ptr<event>> its_events;
-    {
-        std::scoped_lock its_lock(eventgroups_mutex_);
-        if (const auto found = eventgroups_.find(versioned_service_instance_t{_service, _instance, _major}); found != eventgroups_.end()) {
-            for (const auto& [eventgroup_id, eventgroup_info] : found->second) {
-                for (const auto& event : eventgroup_info->get_events()) {
-                    its_events.insert(event);
-                }
-            }
-        }
-    }
-
-    for (const auto& e : its_events) {
-        if (e->is_set()) {
-            VSOMEIP_INFO_P << "Unsetting payload for [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(e->get_event()) << "]";
-        }
-        e->unset_payload(true);
-    }
-}
-
 void routing_manager_impl::unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major,
-                                                   eventgroup_t _eventgroup) {
+                                                   eventgroup_t _eventgroup /*= ANY_EVENTGROUP*/) {
     std::set<std::shared_ptr<event>> its_events;
     {
         std::scoped_lock its_lock(eventgroups_mutex_);
         if (const auto found = eventgroups_.find(versioned_service_instance_t{_service, _instance, _major}); found != eventgroups_.end()) {
-            const auto found_eventgroup = found->second.find(_eventgroup);
-            if (found_eventgroup != found->second.end()) {
-                for (const auto& event : found_eventgroup->second->get_events()) {
-                    its_events.insert(event);
+            if (_eventgroup == ANY_EVENTGROUP) {
+                for (const auto& [eventgroup_id, eventgroup_info] : found->second) {
+                    for (const auto& event : eventgroup_info->get_events()) {
+                        its_events.insert(event);
+                    }
+                }
+            } else {
+                const auto found_eventgroup = found->second.find(_eventgroup);
+                if (found_eventgroup != found->second.end()) {
+                    for (const auto& event : found_eventgroup->second->get_events()) {
+                        its_events.insert(event);
+                    }
                 }
             }
         }
