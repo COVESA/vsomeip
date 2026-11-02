@@ -305,9 +305,9 @@ private:
 
     [[nodiscard]] std::string get_client_info(client_t _client) const;
 
-    bool deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data, length_t _length,
-                              bool _reliable, client_t _bound_client, const vsomeip_sec_client_t* _sec_client, uint8_t _status_check = 0,
-                              bool _is_from_remote = false);
+    uint32_t deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data, length_t _length,
+                                  bool _reliable, client_t _bound_client, const vsomeip_sec_client_t* _sec_client,
+                                  uint8_t _status_check = 0, bool _is_from_remote = false);
 
     bool send_local(std::shared_ptr<local_endpoint>& _target, client_t _client, const byte_t* _data, uint32_t _size, instance_t _instance,
                     bool _reliable, protocol::id_e _command, uint8_t _status_check, client_t _sender) const;

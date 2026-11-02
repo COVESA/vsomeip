@@ -24,6 +24,7 @@
   - [Security](#security)
     - [Security Policy Extensions](#security-policy-extensions)
   - [Tracing](#tracing)
+    - [Trace header](vsomeipTracing.md#trace-header)
   - [UDP Receive Buffer Size](#udp-receive-buffer-size)
   - [Service Discovery](#service-discovery)
   - [nPDU Default Timings](#npdu-default-timings)
@@ -691,6 +692,8 @@ The general filter rules are:
 ```
 
 </details>
+
+The format of the traced messages, including the trace header, is described in [vsomeipTracing.md](vsomeipTracing.md).
 
 ## UDP Receive Buffer Size
 

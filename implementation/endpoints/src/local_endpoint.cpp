@@ -219,11 +219,10 @@ bool local_endpoint::send(T const& _in, [[maybe_unused]] std::shared_ptr<trace::
     if constexpr (std::is_same_v<T, protocol::send_command_data>) {
         if (_tc) {
             trace::header its_header;
-            if (its_header.prepare(this, true, _in.payload_.auxiliary_header_.instance_)) {
-                uint32_t offset = protocol::wire_size(_in.header_) + protocol::ipc_message_header::wire_size_;
-                if (offset < wire_size) {
-                    _tc->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, send_queue_.data() + former_size + offset, wire_size - offset);
-                }
+            its_header.prepare(*this, own_, _in.payload_.auxiliary_header_.instance_);
+            uint32_t offset = protocol::wire_size(_in.header_) + protocol::ipc_message_header::wire_size_;
+            if (offset < wire_size) {
+                _tc->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, send_queue_.data() + former_size + offset, wire_size - offset);
             }
         }
     }

@@ -2362,15 +2362,13 @@ bool service_discovery_impl::send(const std::vector<std::shared_ptr<message_impl
             m->set_reboot_flag(its_session.second);
 
             if (serializer_->serialize(m.get())) {
-                if (endpoint_->send_to(endpoint_definition::get(sd_multicast_addr_, port_, reliable_, m->get_service(), m->get_instance()),
-                                       serializer_->get_data(), serializer_->get_size())) {
+                auto its_target = endpoint_definition::get(sd_multicast_addr_, port_, reliable_, m->get_service(), m->get_instance());
+                if (endpoint_->send_to(its_target, serializer_->get_data(), serializer_->get_size())) {
 
                     if (tc_->is_sd_enabled()) {
                         trace::header its_header;
-                        if (its_header.prepare(endpoint_, true, 0x0,
-                                               endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
-                        }
+                        its_header.prepare(*its_target, 0x0);
+                        tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
                     }
 
                     increment_session(unicast_);
@@ -2401,15 +2399,13 @@ bool service_discovery_impl::serialize_and_send(const std::vector<std::shared_pt
                 m->set_reboot_flag(its_session.second);
 
                 if (serializer_->serialize(m.get())) {
-                    if (endpoint_->send_to(endpoint_definition::get(_address, port_, reliable_, m->get_service(), m->get_instance()),
-                                           serializer_->get_data(), serializer_->get_size())) {
+                    auto its_target = endpoint_definition::get(_address, port_, reliable_, m->get_service(), m->get_instance());
+                    if (endpoint_->send_to(its_target, serializer_->get_data(), serializer_->get_size())) {
 
                         if (tc_->is_sd_enabled()) {
                             trace::header its_header;
-                            if (its_header.prepare(endpoint_, true, 0x0,
-                                                   endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
-                            }
+                            its_header.prepare(*its_target, 0x0);
+                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
                         }
 
                         increment_session(_address);
@@ -2437,13 +2433,12 @@ bool service_discovery_impl::serialize_and_send(const std::shared_ptr<message_im
     _message->set_session(its_session.first);
     _message->set_reboot_flag(its_session.second);
     if (serializer_->serialize(_message.get())) {
-        if (endpoint_->send_to(endpoint_definition::get(_address, port_, reliable_, _message->get_service(), _message->get_instance()),
-                               serializer_->get_data(), serializer_->get_size())) {
+        auto its_target = endpoint_definition::get(_address, port_, reliable_, _message->get_service(), _message->get_instance());
+        if (endpoint_->send_to(its_target, serializer_->get_data(), serializer_->get_size())) {
             if (tc_->is_sd_enabled()) {
                 trace::header its_header;
-                if (its_header.prepare(endpoint_, true, 0x0, endpoint_->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                    tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
-                }
+                its_header.prepare(*its_target, 0x0);
+                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, serializer_->get_data(), serializer_->get_size());
             }
 
             increment_session(_address);

@@ -18,11 +18,13 @@
 #include "../../../implementation/endpoints/include/local_endpoint.hpp"
 #include "../../../implementation/endpoints/include/local_server.hpp"
 #include "../../../implementation/endpoints/include/local_acceptor_uds_impl.hpp"
+#include "../../../implementation/endpoints/include/local_socket_tcp_impl.hpp"
 #include "../../../implementation/endpoints/include/local_socket_uds_impl.hpp"
 #include "../../../implementation/configuration/include/configuration_impl.hpp"
 #include "../../../implementation/protocol/include/protocol.hpp"
 #include "../../../implementation/protocol/include/command_types.hpp"
 #include "../../../implementation/protocol/include/serialize.hpp"
+#include "../../../implementation/tracing/include/header.hpp"
 #include <boost/asio/local/stream_protocol.hpp>
 #include <boost/system/error_code.hpp>
 
@@ -650,6 +652,37 @@ TEST_F(test_uds_local_endpoint_mt, a_flush_started_during_the_last_dispatch_does
         return std::find(events_.begin(), events_.end(), "sanity_timer_armed") != events_.end();
     })) << "the sanity timer was started on the flushing endpoint";
     EXPECT_EQ(events_, (std::vector<std::string>{"dispatch_end", "cleanup_flushed"}));
+}
+
+struct test_local_endpoint_trace_header : test_uds_local_endpoint {
+    static std::vector<byte_t> bytes(trace::header const& _header) { return {std::begin(_header.data_), std::end(_header.data_)}; }
+
+    trace::header header_{};
+};
+
+TEST_F(test_local_endpoint_trace_header, uds_endpoint_writes_sending_and_receiving_client) {
+    auto client = create_client_ep();
+
+    header_.prepare(*client, client_, 0x0001);
+    EXPECT_EQ(bytes(header_), (std::vector<byte_t>{0x08, 0xae, 0x0d, 0x05, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01}));
+}
+
+TEST_F(test_local_endpoint_trace_header, local_tcp_endpoint_writes_sending_and_receiving_client_and_peer_port) {
+    auto const its_loopback = boost::asio::ip::make_address("127.0.0.1");
+    auto client = local_endpoint::create_client_ep(
+            local_endpoint_context{io_, configuration_, client_routing_host_},
+            local_endpoint_params{server_,
+                                  client_,
+                                  "",
+                                  std::make_shared<local_socket_tcp_impl>(io_, boost::asio::ip::tcp::endpoint{its_loopback, 40000},
+                                                                          boost::asio::ip::tcp::endpoint{its_loopback, 31490},
+                                                                          socket_role_e::CLIENT),
+                                  {},
+                                  ILLEGAL_PORT,
+                                  {}});
+
+    header_.prepare(*client, client_, 0x0001);
+    EXPECT_EQ(bytes(header_), (std::vector<byte_t>{0x08, 0xae, 0x0d, 0x05, 0x7b, 0x02, 0x00, 0x01, 0x00, 0x01}));
 }
 
 TEST_F(test_uds_local_endpoint, clean_endpoint_runs_on_io_context) {

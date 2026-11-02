@@ -1005,11 +1005,10 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
                     || (1
                         == client_side_logging_filter_.count(std::make_tuple(its_message->get_service(), its_message->get_instance()))))) {
                 trace::header its_header;
-                if (its_header.prepare(nullptr, false, its_message->get_instance(), trace::protocol_e::unknown)) {
-                    uint32_t offset = parsed_hdr_bytes + protocol::ipc_message_header::wire_size_;
-                    if (offset < _size) {
-                        tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data + offset, _size - offset);
-                    }
+                its_header.prepare_local(_peer_data.id_, get_client(), 0, its_message->get_instance());
+                uint32_t offset = parsed_hdr_bytes + protocol::ipc_message_header::wire_size_;
+                if (offset < _size) {
+                    tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data + offset, _size - offset);
                 }
             }
 

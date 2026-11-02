@@ -695,9 +695,8 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
                              _status_check, VSOMEIP_ROUTING_CLIENT);
         if (is_sent && (is_notification && find_local_provider(its_service, _instance, its_major) == VSOMEIP_ROUTING_CLIENT)) {
             trace::header its_header;
-            if (its_header.prepare(its_local_target, true, _instance)) {
-                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-            }
+            its_header.prepare(*its_local_target, VSOMEIP_ROUTING_CLIENT, _instance);
+            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
         } else if (!is_sent) {
             VSOMEIP_WARNING_P << "Failed to send message to local client: 0x" << hex4(its_target_client) << ": [" << hex4(its_service)
                               << "." << hex4(_instance) << "." << hex4(its_method) << "]";
@@ -750,10 +749,8 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
                 is_sent = its_target->send(_data, _size);
                 if (is_sent) {
                     trace::header its_header;
-                    if (its_header.prepare(its_target, true, _instance,
-                                           its_target->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                        tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-                    }
+                    its_header.prepare(*its_target, _instance);
+                    tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
                 }
             } else {
                 const session_t its_session = bithelper::read_uint16_be(&_data[VSOMEIP_SESSION_POS_MIN]);
@@ -770,7 +767,7 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
                     method_t its_method_inner = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
                     std::shared_ptr<event> its_event = find_event(its_service, _instance, its_major, its_method_inner);
                     if (its_event) {
-                        bool has_sent(false);
+                        std::size_t its_reliable_count(0);
                         std::set<std::shared_ptr<endpoint_definition>> its_targets;
                         // we need both endpoints as clients can subscribe to events via TCP
                         // and UDP
@@ -818,16 +815,22 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
                         for (auto const& target : its_targets) {
                             if (target->is_reliable()) {
                                 its_tcp_server_endpoint->send_to(target, _data, _size);
+                                ++its_reliable_count;
                             } else {
                                 its_udp_server_endpoint->send_to(target, _data, _size);
                             }
-                            has_sent = true;
                         }
-                        if (has_sent) {
+                        if (its_reliable_count > 0) {
                             trace::header its_header;
-                            if (its_header.prepare(nullptr, true, _instance, trace::protocol_e::unknown)) {
-                                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-                            }
+                            its_header.prepare(configuration_->get_unicast_address(), its_tcp_server_endpoint->get_local_port(),
+                                               trace::protocol_e::tcp, its_reliable_count, _instance);
+                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
+                        }
+                        if (its_reliable_count < its_targets.size()) {
+                            trace::header its_header;
+                            its_header.prepare(configuration_->get_unicast_address(), its_udp_server_endpoint->get_local_port(),
+                                               trace::protocol_e::udp, its_targets.size() - its_reliable_count, _instance);
+                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
                         }
                     }
                 } else {
@@ -847,10 +850,8 @@ bool routing_manager_impl::send(client_t _client, const byte_t* _data, length_t 
                         is_sent = its_target->send(_data, _size);
                         if (is_sent) {
                             trace::header its_header;
-                            if (its_header.prepare(its_target, true, _instance,
-                                                   its_target->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-                            }
+                            its_header.prepare(*its_target, _instance);
+                            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
                         }
                     } else {
                         const session_t its_session = bithelper::read_uint16_be(&_data[VSOMEIP_SESSION_POS_MIN]);
@@ -920,10 +921,8 @@ bool routing_manager_impl::send_to(const std::shared_ptr<endpoint_definition>& _
         is_sent = its_endpoint->send_to(_target, _data, _size);
         if (is_sent) {
             trace::header its_header;
-            if (its_header.prepare(its_endpoint, true, _instance,
-                                   its_endpoint->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp)) {
-                tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
-            }
+            its_header.prepare(*_target, _instance);
+            tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _size);
         } else {
             VSOMEIP_ERROR_P << "Failed to send message to target: " << _target->get_address();
         }
@@ -1044,6 +1043,7 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
     uint8_t its_check_status = e2e::profile_interface::generic_check_status::E2E_OK;
     instance_t its_instance(0x0);
     bool its_was_forwarded(false);
+    uint32_t its_subscriber_count(1);
 
     if (its_service == VSOMEIP_SD_SERVICE) {
         if (discovery_ && its_method == sd::method) {
@@ -1129,18 +1129,20 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
             return;
         }
 
-        its_was_forwarded = on_message(its_service, its_instance, its_major, _data, _length, _receiver->is_reliable(),
-                                       VSOMEIP_ROUTING_CLIENT, nullptr, its_check_status, true);
+        if (utility::is_notification(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
+            its_subscriber_count = deliver_notification(its_service, its_instance, its_major, _data, _length, _receiver->is_reliable(),
+                                                        VSOMEIP_ROUTING_CLIENT, nullptr, its_check_status, true);
+            its_was_forwarded = its_subscriber_count > 0;
+        } else {
+            its_was_forwarded = on_message(its_service, its_instance, its_major, _data, _length, _receiver->is_reliable(),
+                                           VSOMEIP_ROUTING_CLIENT, nullptr, its_check_status, true);
+        }
     }
 
     if (its_was_forwarded) {
         trace::header its_header;
-        const boost::asio::ip::address_v4 its_remote_address =
-                _remote_address.is_v4() ? _remote_address.to_v4() : boost::asio::ip::make_address_v4("6.6.6.6");
-        trace::protocol_e its_protocol = _receiver->is_local() ? trace::protocol_e::local
-                : _receiver->is_reliable()                     ? trace::protocol_e::tcp
-                                                               : trace::protocol_e::udp;
-        its_header.prepare(its_remote_address, _remote_port, its_protocol, false, its_instance);
+        trace::protocol_e its_protocol = _receiver->is_reliable() ? trace::protocol_e::tcp : trace::protocol_e::udp;
+        its_header.prepare(_remote_address, _remote_port, its_protocol, its_subscriber_count, its_instance);
         tc_->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, _data, _length);
     }
 }
@@ -1151,7 +1153,8 @@ bool routing_manager_impl::on_message(service_t _service, instance_t _instance, 
 
     if (utility::is_notification(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
         return deliver_notification(_service, _instance, _major, _data, _size, _reliable, _bound_client, _sec_client, _check_status,
-                                    _is_from_remote);
+                                    _is_from_remote)
+                > 0;
     }
 
     client_t its_client;
@@ -1283,16 +1286,16 @@ bool routing_manager_impl::has_subscribed_eventgroup(service_t _service, instanc
     return false;
 }
 
-bool routing_manager_impl::deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data,
-                                                length_t _length, bool _reliable, [[maybe_unused]] client_t _bound_client,
-                                                [[maybe_unused]] const vsomeip_sec_client_t* _sec_client, uint8_t _status_check,
-                                                bool _is_from_remote) {
+uint32_t routing_manager_impl::deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data,
+                                                    length_t _length, bool _reliable, [[maybe_unused]] client_t _bound_client,
+                                                    [[maybe_unused]] const vsomeip_sec_client_t* _sec_client, uint8_t _status_check,
+                                                    bool _is_from_remote) {
 
     event_t its_event_id = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
     client_t its_client_id = bithelper::read_uint16_be(&_data[VSOMEIP_CLIENT_POS_MIN]);
     auto its_length = utility::get_payload_size(_data, _length);
 
-    bool has_forwarded(false);
+    uint32_t its_delivered(0);
 
     std::shared_ptr<event> its_event;
     std::set<client_t> its_subscribers;
@@ -1326,7 +1329,7 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
                 VSOMEIP_WARNING_P << "Dropping unregistered event [" << hex4(_service) << "." << hex4(_instance) << "."
                                   << hex4(its_event_id) << "] Service has no subscribed eventgroup.";
             }
-            return has_forwarded;
+            return its_delivered;
         }
 
         // Update the event with information which might not have been previously available.
@@ -1351,7 +1354,7 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
             if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_local_client); its_local_target) {
                 if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
                                _status_check, VSOMEIP_ROUTING_CLIENT)) {
-                    has_forwarded = true;
+                    ++its_delivered;
                 } else {
                     VSOMEIP_WARNING_P << "Failed to send event [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(its_event_id)
                                       << "] to local client 0x" << hex4(its_local_client);
@@ -1367,7 +1370,7 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
             if (std::shared_ptr<local_endpoint> its_local_target = find_routing_endpoint(its_client_id); its_local_target) {
                 if (send_local(its_local_target, VSOMEIP_ROUTING_CLIENT, _data, _length, _instance, _reliable, protocol::id_e::SEND_ID,
                                _status_check, VSOMEIP_ROUTING_CLIENT)) {
-                    has_forwarded = true;
+                    ++its_delivered;
                 } else {
                     VSOMEIP_WARNING_P << "Failed to send selective event [" << hex4(_service) << "." << hex4(_instance) << "."
                                       << hex4(its_event_id) << "] to local client 0x" << hex4(its_client_id);
@@ -1380,7 +1383,7 @@ bool routing_manager_impl::deliver_notification(service_t _service, instance_t _
             }
         }
     }
-    return has_forwarded;
+    return its_delivered;
 }
 
 bool routing_manager_impl::is_suppress_event(service_t _service, instance_t _instance, event_t _event) const {
