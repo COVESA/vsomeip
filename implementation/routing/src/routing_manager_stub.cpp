@@ -1136,6 +1136,12 @@ routing_manager_stub::remove_pending_offers_for_client(client_t _client,
         const auto& [key, offer_info] = pending_offer;
         const auto& [minor, new_client, old_client] = offer_info;
         const auto& [its_service, its_instance, major] = key;
+        if (new_client == _client) {
+            VSOMEIP_WARNING << "OFFER(" << hex4(new_client) << "): [" << key << "." << minor
+                            << "] is not pending anymore as application: " << hex4(new_client)
+                            << " is dead. Dropping it! Still waiting for pong from application: " << hex4(old_client);
+            return true;
+        }
         if (old_client == _client) {
             VSOMEIP_WARNING << "OFFER(" << hex4(new_client) << "): [" << key << "." << minor
                             << "] is not pending anymore as application: " << hex4(old_client) << " is dead. Offering again!";

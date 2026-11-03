@@ -508,4 +508,72 @@ TEST_F(test_pending_offers_and_requests, offer_with_other_minor_from_other_app_i
             << "the rejected offer of provider_two was executed after the provider went away: " << routing_info->to_string();
 }
 
+TEST_F(test_pending_offers_and_requests, pending_offer_dropped_when_challenger_dies) {
+    /**
+     * A challenger dies while its offer waits for the incumbent's pong. The router must drop the pending offer:
+     * it must neither block the next challenger nor hand S to the dead one once the incumbent dies.
+     *
+     * 0. provider offers S, provider_two offers S2, consumer sees both
+     * 1. provider_two offers S with the same major and minor
+     * 2. the router parks the offer as pending and pings the provider; the ping is held back
+     * 3. provider_two dies (app::stop() sends no stop offer): S2 goes unavailable, so the router has cleaned it up
+     * 4. provider_three offers S: must become the new pending offer, not be rejected because of provider_two
+     * 5. the provider dies
+     * 6. verify the consumer gets RIE_DELETE (provider) followed by RIE_ADD (provider_three), and nothing else
+     **/
+    start_apps();
+    create_app(provider_name_three_);
+    auto* provider_three = start_client(provider_name_three_);
+    ASSERT_NE(provider_three, nullptr);
+    ASSERT_TRUE(provider_three->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    consumer_->request_service(service_instance_two_);
+    provider_two_->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+    auto const provider_three_client = provider_three->get_client_id();
+    // Both are alive at once, so the ids differ: RIE_ADD(provider_three) in step 6 cannot be confused with one for the dead provider_two.
+    ASSERT_NE(provider_two_client, provider_three_client);
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers the same service";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    provider_two_->offer(service_instance_);
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the router did not ping the provider";
+
+    // 3.
+    TEST_LOG << "[step] stopping provider_two";
+    stop_client(provider_name_two_);
+    // the router drops a client's pending offers before reporting its services gone, so S2 unavailable = cleanup done.
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
+            << consumer_->availability_record_;
+
+    // 4.
+    TEST_LOG << "[step] provider_three offers the same service";
+    provider_three->offer(service_instance_);
+    // commands of one client are handled in order, so S2 available = offer of S already parked as pending.
+    provider_three->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+
+    // 5.
+    TEST_LOG << "[step] stopping the provider";
+    stop_client(provider_name_);
+
+    // 6.
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_three_client}};
+    EXPECT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the router did not hand S over to provider_three (dead provider_two: " << hex4(provider_two_client)
+            << "): " << routing_info->to_string();
+}
+
 }

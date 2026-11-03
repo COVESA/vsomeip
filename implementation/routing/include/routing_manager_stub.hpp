@@ -128,9 +128,9 @@ private:
 
     pending_offers_to_execute_t on_deregister_application(client_t _client);
 
-    /// Removes pending offers for the given deregistering client.
+    /// Removes the pending offers the deregistering client is part of, as new or as previous offerer.
     ///
-    /// @returns A list of pending offers that need to be re-offered by the routing manager.
+    /// @returns Pending offers of the new offerer, to be executed now by the routing manager.
     pending_offers_to_execute_t remove_pending_offers_for_client(client_t _client,
                                                                  [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock);
 
