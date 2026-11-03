@@ -92,6 +92,12 @@ void routing_manager_client::init() {
         }
         return false;
     });
+    assignment_timebox_ = timer::create(io_, std::chrono::seconds(3), [weak_self = weak_from_this()] {
+        if (auto self = weak_self.lock(); self) {
+            self->assignment_timeout_expired();
+        }
+        return false;
+    });
 
     if (std::scoped_lock lock{mutex_}; !state_machine_) {
         state_machine_ = std::make_unique<routing_client_state_machine>();
@@ -188,6 +194,7 @@ async::hook routing_manager_client::stop() {
         state_machine_->target_shutdown();
         // Transition to ST_DEREGISTERED so that a subsequent start() finds a clean state.
         state_machine_->deregistered();
+        assignment_timebox_->stop();
         // The debounce guards against reconnect loops, not against a deliberate restart.
         sender_debounce_->stop();
         sender_debounce_active_ = false;
@@ -2238,6 +2245,7 @@ void routing_manager_client::on_client_assign_ack(
         std::scoped_lock its_lock{mutex_};
 
         if (state_machine_->state() == routing_client_state_e::ST_REGISTERING) {
+            assignment_timebox_->stop();
 #if defined(__linux__) || defined(__QNX__)
             const auto sec_client = get_sec_client();
             if (!get_policy_manager()->check_credentials(get_client(), &sec_client)) {
@@ -2310,6 +2318,7 @@ void routing_manager_client::create_sender([[maybe_unused]] std::scoped_lock<std
         VSOMEIP_INFO_P << "A sender is already in place";
         return;
     }
+    assignment_timebox_->stop();
     if (sender_debounce_active_) {
         start_sender_after_debounce_ = true;
         VSOMEIP_INFO_P << "The creation of the sender is debounced";
@@ -2337,6 +2346,7 @@ void routing_manager_client::create_sender([[maybe_unused]] std::scoped_lock<std
         // save to read even without acquiring the provider_mutex_, as a new
         // token is only generated during a reconnect or stop, start sequence,
         // which are serialized with the start of the sender.
+        assignment_timebox_->start();
         sender_->start(lc_count_.load());
         sender_debounce_active_ = true;
         sender_debounce_->start();
@@ -3737,6 +3747,17 @@ uint32_t routing_manager_client::provider_token(client_t _client,
         return it->second.token_;
     }
     return invalid_client_token_;
+}
+
+void routing_manager_client::assignment_timeout_expired() {
+    std::scoped_lock lock{mutex_};
+    if (state_machine_->state() != routing_client_state_e::ST_REGISTERING) {
+        return;
+    }
+    VSOMEIP_ERROR_P << "Client 0x" << hex4(get_client()) << ": no client id assigned by the routing manager within the timeout";
+    if (sender_) {
+        sender_->request_cleanup(true);
+    }
 }
 
 } // namespace vsomeip_v3

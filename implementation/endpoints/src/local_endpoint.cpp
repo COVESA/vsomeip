@@ -416,15 +416,6 @@ void local_endpoint::connect_cbk(boost::system::error_code const& _ec) {
     if (!_ec) {
         if (peer_data_.id_ == VSOMEIP_ROUTING_CLIENT) {
             set_state_unlocked(state_e::CONNECTED);
-            if (!assignment_timebox_) {
-                assignment_timebox_ = timer::create(io_, std::chrono::seconds(3), [weak_self = weak_from_this()] {
-                    if (auto self = weak_self.lock(); self) {
-                        self->assignment_timeout();
-                    }
-                    return false;
-                });
-            }
-            assignment_timebox_->start();
         } else {
             if (!is_allowed()) {
                 escalate_internal(lock);
@@ -549,61 +540,22 @@ void local_endpoint::send_cbk(boost::system::error_code const& _ec, [[maybe_unus
     }
 
     // avoid checking every incoming messages, if a client id was already received
-    if (own_ == VSOMEIP_CLIENT_UNSET) {
-        while (receive_buffer_->next_message(result)) {
-            protocol::command_header cmd_header{};
-            auto const header_bytes = protocol::deserialize(cmd_header, result.message_data_, result.message_size_);
-            if (!header_bytes) {
-                VSOMEIP_ERROR_P << "Received parsing error, socket > " << status_unlock();
-            } else {
-                if (cmd_header.id_ == protocol::id_e::ASSIGN_CLIENT_ACK_ID) {
-                    if (client_t its_client;
-                        protocol::deserialize(its_client, result.message_data_ + header_bytes, result.message_size_ - header_bytes)) {
-                        own_ = its_client;
-                        if (assignment_timebox_) {
-                            assignment_timebox_->stop();
-                        }
-                    } else {
-                        VSOMEIP_ERROR_P << "Received parsing error for ASSIGN_CLIENT_ACK, memory dump: "
-                                        << utility::dump(result.message_data_, result.message_size_) << ", socket > " << status_unlock();
-                    }
-                }
-            }
-            dispatching_ = true;
-            _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
-            routing->on_message(result.message_data_, result.message_size_, peer_data_);
-            _lock.lock(); // because next_message changes internal state -> lock
-            dispatching_ = false;
-            if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
-                cleanup_handler_t its_handler = std::move(cleanup_handler_);
-                bool const its_due_to_error = pending_cleanup_due_to_error_.value();
-                pending_cleanup_due_to_error_.reset();
-                _lock.unlock();
-                its_handler(its_due_to_error);
-                _lock.lock();
-            }
-            if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
-                return its_stop.value();
-            }
+    while (receive_buffer_->next_message(result)) {
+        dispatching_ = true;
+        _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
+        routing->on_message(result.message_data_, result.message_size_, peer_data_);
+        _lock.lock(); // because next_message changes internal state -> lock
+        dispatching_ = false;
+        if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
+            cleanup_handler_t its_handler = std::move(cleanup_handler_);
+            bool const its_due_to_error = pending_cleanup_due_to_error_.value();
+            pending_cleanup_due_to_error_.reset();
+            _lock.unlock();
+            its_handler(its_due_to_error);
+            _lock.lock();
         }
-    } else {
-        while (receive_buffer_->next_message(result)) {
-            dispatching_ = true;
-            _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
-            routing->on_message(result.message_data_, result.message_size_, peer_data_);
-            _lock.lock(); // because next_message changes internal state -> lock
-            dispatching_ = false;
-            if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
-                cleanup_handler_t its_handler = std::move(cleanup_handler_);
-                bool const its_due_to_error = pending_cleanup_due_to_error_.value();
-                pending_cleanup_due_to_error_.reset();
-                _lock.unlock();
-                its_handler(its_due_to_error);
-                _lock.lock();
-            }
-            if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
-                return its_stop.value();
-            }
+        if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
+            return its_stop.value();
         }
     }
 
@@ -633,15 +585,6 @@ void local_endpoint::send_cbk(boost::system::error_code const& _ec, [[maybe_unus
     receive_buffer_->shift_front();
     receive_unlock();
     return true;
-}
-
-void local_endpoint::assignment_timeout() {
-    std::unique_lock lock{mutex_};
-    if (own_ == VSOMEIP_CLIENT_UNSET) {
-        VSOMEIP_ERROR_P << " ";
-        escalate_internal(lock);
-        return;
-    }
 }
 
 void local_endpoint::receive_cbk(boost::system::error_code const& _ec, size_t _bytes) {

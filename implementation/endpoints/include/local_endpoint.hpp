@@ -323,8 +323,6 @@ private:
      */
     [[nodiscard]] bool process(size_t _new_bytes, std::unique_lock<std::mutex>& _lock);
 
-    void assignment_timeout();
-
     void connect_unlock();
     void stop_internal(std::unique_lock<std::mutex>& lock, bool _due_to_error);
     void set_state_unlocked(state_e _state);
@@ -375,7 +373,6 @@ private:
 
     std::shared_ptr<timer> connect_debounce_;
     std::shared_ptr<timer> connecting_timebox_;
-    std::shared_ptr<timer> assignment_timebox_;
     std::shared_ptr<timer> partial_message_timebox_;
 
     mutable std::mutex mutex_;

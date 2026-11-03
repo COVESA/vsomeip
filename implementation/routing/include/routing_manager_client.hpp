@@ -423,6 +423,8 @@ private:
     async::hook flush_consumer();
     async::hook flush_provider();
 
+    void assignment_timeout_expired();
+
 private:
     routing_manager_host* host_;
     boost::asio::io_context& io_;
@@ -496,6 +498,7 @@ private:
     // These reads do not require synchronization with the subscription set,
     // nor with the stopping - this needs to be guaranteed by the rmc book-keeping itself.
     std::atomic<uint32_t> lc_count_{0};
+    std::shared_ptr<timer> assignment_timebox_;
 
     // This mutex should be used whenever the client
     // is trying to access data relevant for its "consumer" side
