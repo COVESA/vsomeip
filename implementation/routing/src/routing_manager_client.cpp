@@ -3107,8 +3107,9 @@ void routing_manager_client::notify_one(service_t _service, instance_t _instance
                             << hex4(_service) << "." << hex4(_instance) << "." << hex4(_event) << "]";
         }
     } else {
-        VSOMEIP_ERROR_P << "Attempt to update the undefined event/field [" << hex4(_service) << "." << hex4(_instance) << "."
-                        << hex4(_event) << "]";
+        // There's an unavoidable path when the event is being deregistered concurrently, so the log must be a warning rather than an error.
+        VSOMEIP_WARNING_P << "Attempt to update the undefined event/field [" << hex4(_service) << "." << hex4(_instance) << "."
+                          << hex4(_event) << "]";
     }
 }
 
@@ -3158,8 +3159,9 @@ void routing_manager_client::notify(service_t _service, instance_t _instance, ev
             }
         }
     } else {
-        VSOMEIP_ERROR_P << "Attempt to update the undefined event/field [" << hex4(_service) << "." << hex4(_instance) << "."
-                        << hex4(_event) << "]";
+        // There's an unavoidable path when the event is being deregistered concurrently, so the log must be a warning rather than an error.
+        VSOMEIP_WARNING_P << "Attempt to update the undefined event/field [" << hex4(_service) << "." << hex4(_instance) << "."
+                          << hex4(_event) << "]";
     }
 }
 
