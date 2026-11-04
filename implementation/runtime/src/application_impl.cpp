@@ -797,10 +797,16 @@ void application_impl::on_subscription(service_t _service, instance_t _instance,
                                        const vsomeip_sec_client_t* _sec_client, const std::string& _env, bool _subscribed,
                                        const std::function<void(bool)>& _accepted_cb) {
 
+    struct subscriber_data {
+        vsomeip_sec_client_t sec_client_;
+        std::string env_;
+    };
+    auto its_subscriber = std::make_shared<subscriber_data const>(subscriber_data{*_sec_client, _env});
+
     // A sync_handler needs to be created to guarantee order of callback invocations,
     // irrespective of (un)registration of any handler
     auto its_sync_handler = std::make_shared<sync_handler>([this, _service, _instance, _eventgroup, _client, _subscribed,
-                                                            sec_client = *_sec_client, env = _env, continuation = _accepted_cb,
+                                                            subscriber = std::move(its_subscriber), continuation = _accepted_cb,
                                                             weak_self = weak_from_this()] {
         if (auto self = weak_self.lock(); self) {
             subscription_handler_sec_t handler;
@@ -814,9 +820,10 @@ void application_impl::on_subscription(service_t _service, instance_t _instance,
                 }
             }
             if (handler) {
-                continuation(handler(_client, &sec_client, env, _subscribed));
+                continuation(handler(_client, &subscriber->sec_client_, subscriber->env_, _subscribed));
             } else if (async_handler) {
-                async_handler(_client, &sec_client, env, _subscribed, continuation);
+                async_handler(_client, &subscriber->sec_client_, subscriber->env_, _subscribed,
+                              [subscriber, continuation](bool _accepted) { continuation(_accepted); });
             } else {
                 continuation(true);
             }

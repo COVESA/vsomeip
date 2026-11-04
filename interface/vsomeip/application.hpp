@@ -1074,7 +1074,8 @@ public:
      * subscription state is to be monitored.
      * \param _handler Callback that shall be called. The value passed to the
      * callback passed as a parameter to this handler decides if the
-     * subscription is accepted or not.
+     * subscription is accepted or not. The vsomeip_sec_client_t pointer and
+     * the env string stay valid until that callback is called or destroyed.
      *
      */
     virtual void register_async_subscription_handler(service_t _service, instance_t _instance, eventgroup_t _eventgroup,
