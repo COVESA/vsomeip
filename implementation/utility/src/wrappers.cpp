@@ -126,14 +126,15 @@ ssize_t __real_recvfrom(int sockfd, void* buf, size_t len, int flags, struct soc
  * Overrides recvfrom(2) to react on EBADF
  */
 ssize_t __wrap_recvfrom(int sockfd, void* buf, size_t len, int flags, struct sockaddr* src_addr, socklen_t* addrlen) {
+    // unexpectedly TCP on android uses recvfrom with a null source address.
     sockaddr_storage its_address{};
-    auto its_sockaddr = reinterpret_cast<struct sockaddr*>(&its_address);
+    auto its_sockaddr = src_addr ? reinterpret_cast<struct sockaddr*>(&its_address) : src_addr;
     auto its_addrcapacity = addrlen ? *addrlen : 0;
 
     ssize_t ret = __real_recvfrom(sockfd, buf, len, flags, its_sockaddr, addrlen);
     if (ret == -1 && errno == EBADF) {
         react(sockfd, "recvfrom", errno);
-    } else if (ret >= 0) {
+    } else if (ret >= 0 && src_addr) {
         auto writablecapacity = std::min(addrlen ? *addrlen : 0, its_addrcapacity);
         check_source_port(sockfd, buf, ret, its_sockaddr, reinterpret_cast<socklen_t*>(&writablecapacity));
         std::memcpy(src_addr, its_sockaddr, writablecapacity);
