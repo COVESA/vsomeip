@@ -134,11 +134,9 @@ int main(int argc, char** argv) {
 
     /* Fork the process if processing shall be done in the background */
     if (must_daemonize) {
-        pid_t its_process, its_signature;
-
-        its_process = fork();
-
+        pid_t its_process = fork();
         if (its_process < 0) {
+            fprintf(stderr, "Could not fork(), errno %d\n", errno);
             return EXIT_FAILURE;
         }
 
@@ -146,10 +144,9 @@ int main(int argc, char** argv) {
             return EXIT_SUCCESS;
         }
 
-        umask(0111);
-
-        its_signature = setsid();
-        if (its_signature < 0) {
+        pid_t its_session = setsid();
+        if (its_session < 0) {
+            fprintf(stderr, "Could not setsid(), errno %d\n", errno);
             return EXIT_FAILURE;
         }
     }
