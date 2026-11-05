@@ -1925,7 +1925,7 @@ void configuration_impl::load_npdu_default_timings(const configuration_element& 
                 for (const auto& e : _element.tree_.get_child(ndt)) {
                     std::chrono::nanoseconds its_time(0);
                     try {
-                        its_time = std::chrono::nanoseconds(std::strtoull(e.second.data().c_str(), NULL, 10) * 1000000);
+                        its_time = std::chrono::nanoseconds(std::strtoull(e.second.data().c_str(), nullptr, 10) * 1000000);
                     } catch (...) {
                         continue;
                     }
@@ -2469,7 +2469,7 @@ void configuration_impl::load_payload_sizes(const configuration_element& _elemen
                 const std::string size_str(_element.tree_.get_child(s).data());
                 try {
                     // add 16 Byte for the SOME/IP header
-                    const auto its_size = static_cast<uint32_t>(std::stoul(size_str.c_str(), NULL, 10) + 16);
+                    const auto its_size = static_cast<uint32_t>(std::stoul(size_str.c_str(), nullptr, 10) + 16);
                     if (s == max_local_payload_size) {
                         max_local_message_size_ = its_size;
                     } else if (s == max_reliable_payload_size) {
@@ -2487,7 +2487,7 @@ void configuration_impl::load_payload_sizes(const configuration_element& _elemen
             auto bst = _element.tree_.get_child(buffer_shrink_threshold);
             std::string s(bst.data());
             try {
-                buffer_shrink_threshold_ = static_cast<uint32_t>(std::stoul(s.c_str(), NULL, 10));
+                buffer_shrink_threshold_ = static_cast<uint32_t>(std::stoul(s.c_str(), nullptr, 10));
             } catch (const std::exception& e) {
                 VSOMEIP_ERROR_P << buffer_shrink_threshold << " " << e.what();
             }
@@ -2514,10 +2514,10 @@ void configuration_impl::load_payload_sizes(const configuration_element& _elemen
 
                     try {
                         std::string p(j->second.get_child(port).data());
-                        its_port = static_cast<uint16_t>(std::stoul(p.c_str(), NULL, 10));
+                        its_port = static_cast<uint16_t>(std::stoul(p.c_str(), nullptr, 10));
                         std::string s(j->second.get_child(max_payload_size).data());
                         // add 16 Byte for the SOME/IP header
-                        its_message_size = static_cast<uint32_t>(std::stoul(s.c_str(), NULL, 10) + 16);
+                        its_message_size = static_cast<uint32_t>(std::stoul(s.c_str(), nullptr, 10) + 16);
                     } catch (const std::exception& e) {
                         VSOMEIP_ERROR_P << e.what();
                     }
@@ -3674,7 +3674,7 @@ void configuration_impl::load_endpoint_queue_sizes(const configuration_element& 
                 auto mpsl = _element.tree_.get_child(endpoint_queue_limit_external);
                 std::string s(mpsl.data());
                 try {
-                    endpoint_queue_limit_external_ = static_cast<configuration::endpoint_queue_limit_t>(std::stoul(s.c_str(), NULL, 10));
+                    endpoint_queue_limit_external_ = static_cast<configuration::endpoint_queue_limit_t>(std::stoul(s.c_str(), nullptr, 10));
                 } catch (const std::exception& e) {
                     VSOMEIP_ERROR_P << endpoint_queue_limit_external << " " << e.what();
                 }
@@ -3689,7 +3689,7 @@ void configuration_impl::load_endpoint_queue_sizes(const configuration_element& 
                 auto mpsl = _element.tree_.get_child(endpoint_queue_limit_local);
                 std::string s(mpsl.data());
                 try {
-                    endpoint_queue_limit_local_ = static_cast<configuration::endpoint_queue_limit_t>(std::stoul(s.c_str(), NULL, 10));
+                    endpoint_queue_limit_local_ = static_cast<configuration::endpoint_queue_limit_t>(std::stoul(s.c_str(), nullptr, 10));
                 } catch (const std::exception& e) {
                     VSOMEIP_ERROR_P << endpoint_queue_limit_local << " " << e.what();
                 }
@@ -3722,9 +3722,9 @@ void configuration_impl::load_endpoint_queue_sizes(const configuration_element& 
 
                         try {
                             std::string p(j.second.get_child(port).data());
-                            its_port = static_cast<uint16_t>(std::stoul(p.c_str(), NULL, 10));
+                            its_port = static_cast<uint16_t>(std::stoul(p.c_str(), nullptr, 10));
                             std::string s(j.second.get_child(queue_size_limit).data());
-                            its_queue_size_limit = static_cast<uint32_t>(std::stoul(s.c_str(), NULL, 10));
+                            its_queue_size_limit = static_cast<uint32_t>(std::stoul(s.c_str(), nullptr, 10));
                         } catch (const std::exception& e) {
                             VSOMEIP_ERROR_P << e.what();
                         }
@@ -4079,7 +4079,7 @@ bool configuration_impl::load_npdu_debounce_times_for_service(service& _service,
                 std::chrono::nanoseconds its_retention_time(npdu_default_max_retention_requ_);
                 for (const auto& j : i.second) {
                     const std::string& key = j.first;
-                    const uint64_t value = std::strtoull(j.second.data().c_str(), NULL, 10) * 1000000;
+                    const uint64_t value = std::strtoull(j.second.data().c_str(), nullptr, 10) * 1000000;
                     if (key == dtime) {
                         its_debounce_time = std::chrono::nanoseconds(value);
                     } else if (key == rtime) {
@@ -4375,7 +4375,7 @@ void configuration_impl::load_tcp_restart_settings(const configuration_element& 
                 auto mpsl = _element.tree_.get_child(tcp_restart_aborts_max);
                 std::string s(mpsl.data());
                 try {
-                    tcp_restart_aborts_max_ = static_cast<uint32_t>(std::stoul(s.c_str(), NULL, 10));
+                    tcp_restart_aborts_max_ = static_cast<uint32_t>(std::stoul(s.c_str(), nullptr, 10));
                 } catch (const std::exception& e) {
                     VSOMEIP_ERROR_P << tcp_restart_aborts_max << " " << e.what();
                 }
@@ -4389,7 +4389,7 @@ void configuration_impl::load_tcp_restart_settings(const configuration_element& 
                 auto mpsl = _element.tree_.get_child(tcp_connect_time_max);
                 std::string s(mpsl.data());
                 try {
-                    tcp_connect_time_max_ = static_cast<uint32_t>(std::stoul(s.c_str(), NULL, 10));
+                    tcp_connect_time_max_ = static_cast<uint32_t>(std::stoul(s.c_str(), nullptr, 10));
                 } catch (const std::exception& e) {
                     VSOMEIP_ERROR_P << tcp_connect_time_max << " " << e.what();
                 }

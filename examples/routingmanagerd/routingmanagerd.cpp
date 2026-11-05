@@ -115,7 +115,7 @@ int main(int argc, char** argv) {
     // Block all signals
     sigset_t mask;
     sigfillset(&mask);
-    sigprocmask(SIG_SETMASK, &mask, NULL);
+    sigprocmask(SIG_SETMASK, &mask, nullptr);
     bool must_daemonize(false);
     bool is_quiet(false);
     if (argc > 1) {

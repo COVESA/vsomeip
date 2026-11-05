@@ -25,7 +25,7 @@ size_t get_service_number() {
         abort();
     }
 
-    return std::stoul(e, NULL, 10);
+    return std::stoul(e, nullptr, 10);
 }
 
 npdu_test_service::npdu_test_service(vsomeip::service_t _service_id, vsomeip::instance_t _instance_id,

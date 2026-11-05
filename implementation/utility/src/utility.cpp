@@ -127,22 +127,22 @@ bool utility::is_routing_manager(const std::string& _network) {
         std::wstring its_lockfile(its_tmp_folder);
         std::string its_network(_network + ".lck");
         its_lockfile.append(its_network.begin(), its_network.end());
-        r.first->second.lock_handle_ = CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        r.first->second.lock_handle_ = CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
 
         if (r.first->second.lock_handle_ == INVALID_HANDLE_VALUE) {
             DWORD error = GetLastError();
             if (error == ERROR_FILE_EXISTS) {
                 // Check if the process that created the lock file is still running
-                HANDLE existing_file = CreateFileW(its_lockfile.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                HANDLE existing_file = CreateFileW(its_lockfile.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
                 if (existing_file != INVALID_HANDLE_VALUE) {
                     DWORD pid = 0;
                     DWORD bytes_read = 0;
                     bool process_active = false;
 
-                    if (ReadFile(existing_file, &pid, sizeof(pid), &bytes_read, NULL) && bytes_read == sizeof(pid)) {
+                    if (ReadFile(existing_file, &pid, sizeof(pid), &bytes_read, nullptr) && bytes_read == sizeof(pid)) {
                         // Check if process is still running
                         HANDLE process_handle = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
-                        if (process_handle != NULL) {
+                        if (process_handle != nullptr) {
                             DWORD exit_code;
                             if (GetExitCodeProcess(process_handle, &exit_code) && exit_code == STILL_ACTIVE) {
                                 process_active = true;
@@ -156,7 +156,7 @@ bool utility::is_routing_manager(const std::string& _network) {
                             CloseHandle(existing_file);
                             if (DeleteFileW(its_lockfile.c_str()) != 0) {
                                 r.first->second.lock_handle_ =
-                                        CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+                                        CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
                             }
                         } else {
                             // Process still active - cannot become HOST
@@ -169,7 +169,7 @@ bool utility::is_routing_manager(const std::string& _network) {
                         CloseHandle(existing_file);
                         if (DeleteFileW(its_lockfile.c_str()) != 0) {
                             r.first->second.lock_handle_ =
-                                    CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+                                    CreateFileW(its_lockfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
                         }
                     }
                 } else {
@@ -188,7 +188,7 @@ bool utility::is_routing_manager(const std::string& _network) {
         if (r.first->second.lock_handle_ != INVALID_HANDLE_VALUE) {
             DWORD current_pid = GetCurrentProcessId();
             DWORD bytes_written = 0;
-            WriteFile(r.first->second.lock_handle_, &current_pid, sizeof(current_pid), &bytes_written, NULL);
+            WriteFile(r.first->second.lock_handle_, &current_pid, sizeof(current_pid), &bytes_written, nullptr);
         } else {
             // Failed to create lock file
             r.first->second.lock_handle_ = INVALID_HANDLE_VALUE;
