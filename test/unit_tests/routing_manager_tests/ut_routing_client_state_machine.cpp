@@ -235,6 +235,45 @@ TEST_F(routing_client_state_machine_test, can_restart_after_shutdown) {
     EXPECT_TRUE(sm->start_registration());
 }
 
+TEST_F(routing_client_state_machine_test, shutdown_requested_follows_target_shutdown_and_running) {
+    auto sm = create_state_machine();
+
+    // Default is running, not shut down
+    EXPECT_FALSE(sm->shutdown_requested());
+
+    sm->target_running();
+    EXPECT_FALSE(sm->shutdown_requested());
+
+    sm->target_shutdown();
+    EXPECT_TRUE(sm->shutdown_requested());
+
+    sm->target_running();
+    EXPECT_FALSE(sm->shutdown_requested());
+}
+
+TEST_F(routing_client_state_machine_test, shutdown_requested_is_independent_of_the_registration_state) {
+    // stop() racing an ASSIGN_CLIENT_ACK: stop() calls target_shutdown() and deregistered(),
+    // so the ack handler sees ST_DEREGISTERED and must be able to tell this apart from a failure.
+    auto sm = create_state_machine();
+    sm->target_running();
+    ASSERT_TRUE(sm->start_registration());
+
+    sm->target_shutdown();
+    sm->deregistered();
+
+    EXPECT_EQ(routing_client_state_e::ST_DEREGISTERED, sm->state());
+    EXPECT_TRUE(sm->shutdown_requested());
+
+    // A failure that deregisters without a shutdown request keeps shutdown_requested() false
+    auto sm_failed = create_state_machine();
+    sm_failed->target_running();
+    ASSERT_TRUE(sm_failed->start_registration());
+    sm_failed->deregistered();
+
+    EXPECT_EQ(routing_client_state_e::ST_DEREGISTERED, sm_failed->state());
+    EXPECT_FALSE(sm_failed->shutdown_requested());
+}
+
 // ============================================================================
 // Edge Cases
 // ============================================================================

@@ -2291,10 +2291,19 @@ void routing_manager_client::on_client_assign_ack(
             }
         }
 
-        // This code path will only be reached if there was an error in the registration
-        VSOMEIP_ERROR << "Application/Client " << hex4(get_client()) << " (" << host_->get_name()
-                      << ") failed to register, will reconnect.";
-        sender_->request_cleanup(true);
+        // regular shutdown: state machine moved to ST_DEREGISTERED while the ASSIGN_CLIENT_ACK
+        // was still in flight
+        if (state_machine_->shutdown_requested()) {
+            VSOMEIP_INFO << "Application/Client " << hex4(get_client()) << " (" << host_->get_name()
+                         << ") registration aborted, application is stopping.";
+            // no need to reconnect, just close the connection
+            sender_->request_cleanup(false);
+        } else {
+            // there was an error in the registration
+            VSOMEIP_ERROR << "Application/Client " << hex4(get_client()) << " (" << host_->get_name()
+                          << ") failed to register, will reconnect.";
+            sender_->request_cleanup(true);
+        }
     }
 }
 
