@@ -57,6 +57,16 @@ namespace protocol {
 class offered_services_response_command;
 }
 
+/// Result of `cache_event_payload` method call.
+enum class event_status_e {
+    /// Event is part of an active subscription.
+    SUBSCRIBED,
+    /// Event has been registered but isn't part of any active subscription.
+    NOT_SUBSCRIBED,
+    /// Event isn't registered.
+    NOT_REGISTERED,
+};
+
 class routing_manager_client : public local_endpoint_manager_host,
                                public event_dispatcher,
                                public routing_host,
@@ -201,7 +211,7 @@ private:
     void on_subscribe_outcome(client_t _client, service_t _service, instance_t _instance, eventgroup_t _eventgroup, event_t _event,
                               subscription_outcome_e _outcome);
 
-    [[nodiscard]] bool cache_event_payload(const std::shared_ptr<message>& _message);
+    [[nodiscard]] event_status_e cache_event_payload(const std::shared_ptr<message>& _message);
 
     void send_back_cached_event_unlocked(service_t _service, instance_t _instance, event_t _event,
                                          std::scoped_lock<std::mutex> const& _consumer_lock);

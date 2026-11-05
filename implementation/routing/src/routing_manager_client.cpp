@@ -914,7 +914,7 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
             its_message->set_sec_client(_peer_data.sec_client_);
             its_message->set_env(_peer_data.env_);
 
-            bool has_active_subscription{true};
+            event_status_e event_status = event_status_e::NOT_REGISTERED;
 
             if (!is_from_routing) {
                 if (utility::is_request(its_message->get_message_type())) {
@@ -973,7 +973,7 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
                                           << " respectively from client 0x" << hex4(_peer_data.id_) << " ~> Skip message!";
                             return;
                         }
-                        has_active_subscription = cache_event_payload(its_message);
+                        event_status = cache_event_payload(its_message);
                     }
                 }
             } else {
@@ -1002,7 +1002,7 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
                                       << hex4(its_message->get_method()) << " ~> Skip message!";
                         return;
                     }
-                    has_active_subscription = cache_event_payload(its_message);
+                    event_status = cache_event_payload(its_message);
                 }
             }
 
@@ -1019,21 +1019,25 @@ void routing_manager_client::on_message(const byte_t* _data, length_t _size, con
                 }
             }
 
-            if (utility::is_notification(its_message->get_message_type()) && !has_active_subscription) {
-                // Log the eventgroups the lookup was done against: a mismatch with the subscribed eventgroup explains the drop.
-                std::stringstream its_eventgroups;
-                bool is_placeholder{false};
-                if (auto its_event =
-                            find_consumed_event(its_message->get_service(), its_message->get_instance(), its_message->get_method())) {
-                    is_placeholder = its_event->is_cache_placeholder();
-                    for (const auto eg : its_event->get_eventgroups()) {
-                        its_eventgroups << (its_eventgroups.tellp() > 0 ? "," : "") << hex4(eg);
+            if (utility::is_notification(its_message->get_message_type()) && event_status != event_status_e::SUBSCRIBED) {
+                if (event_status == event_status_e::NOT_SUBSCRIBED) {
+                    // Log the eventgroups the lookup was done against: a mismatch with the subscribed eventgroup explains the drop.
+                    std::stringstream its_eventgroups;
+                    if (auto its_event =
+                                find_consumed_event(its_message->get_service(), its_message->get_instance(), its_message->get_method())) {
+                        for (const auto eg : its_event->get_eventgroups()) {
+                            its_eventgroups << (its_eventgroups.tellp() > 0 ? "," : "") << hex4(eg);
+                        }
                     }
+                    VSOMEIP_WARNING_P << "Client 0x" << hex4(get_client()) << " [" << hex4(its_message->get_service()) << "."
+                                      << hex4(its_message->get_instance()) << "." << hex4(its_message->get_method()) << "] from "
+                                      << hex4(_peer_data.id_) << ": notification dropped, no matching subscription (eventgroups={"
+                                      << its_eventgroups.str() << "})";
+                } else if (event_status == event_status_e::NOT_REGISTERED) {
+                    VSOMEIP_ERROR_P << "Client 0x" << hex4(get_client()) << " [" << hex4(its_message->get_service()) << "."
+                                    << hex4(its_message->get_instance()) << "." << hex4(its_message->get_method()) << "] from "
+                                    << hex4(_peer_data.id_) << ": notification dropped, no matching event registration";
                 }
-                VSOMEIP_WARNING_P << "Client 0x" << hex4(get_client()) << " [" << hex4(its_message->get_service()) << "."
-                                  << hex4(its_message->get_instance()) << "." << hex4(its_message->get_method()) << "] from "
-                                  << hex4(_peer_data.id_) << ": notification dropped, no matching subscription (eventgroups={"
-                                  << its_eventgroups.str() << "}, placeholder=" << std::boolalpha << is_placeholder << ")";
                 return;
             }
 
@@ -1828,7 +1832,7 @@ void routing_manager_client::on_subscribe_outcome(client_t _client, service_t _s
     }
 }
 
-bool routing_manager_client::cache_event_payload(const std::shared_ptr<message>& _message) {
+event_status_e routing_manager_client::cache_event_payload(const std::shared_ptr<message>& _message) {
     const service_t its_service(_message->get_service());
     const instance_t its_instance(_message->get_instance());
     const method_t its_method(_message->get_method());
@@ -1853,7 +1857,7 @@ bool routing_manager_client::cache_event_payload(const std::shared_ptr<message>&
     }
 
     // Only fields (and unresolved placeholders) cache a replayable value, so only those may set the initial-notification flag.
-    const bool its_event_caches_value = its_event && (its_event->is_field() || its_event->get_type() == event_type_e::ET_UNKNOWN);
+    const bool its_event_caches_value = its_event->is_field() || its_event->get_type() == event_type_e::ET_UNKNOWN;
 
     bool has_active_subscription = false;
     auto found_si = consumed_events_.find({its_service, its_instance});
@@ -1868,31 +1872,25 @@ bool routing_manager_client::cache_event_payload(const std::shared_ptr<message>&
             }
         }
         if (!has_active_subscription) {
-            auto found_any_ev = found_si->second.find(ANY_EVENT);
-            if (found_any_ev != found_si->second.end() && !found_any_ev->second.subscriptions_.empty()) {
-                if (its_event) {
-                    for (const auto eg : its_event->get_eventgroups()) {
-                        if (auto found_eg = found_any_ev->second.subscriptions_.find(eg);
-                            found_eg != found_any_ev->second.subscriptions_.end()) {
-                            has_active_subscription = true;
-                            if (its_event_caches_value) {
-                                found_eg->second.initial_notification_received_ = true;
-                            }
-                        }
-                    }
-                }
-                if (!has_active_subscription && (!its_event || its_event->get_eventgroups().empty())) {
-                    has_active_subscription = true;
-                    if (its_event_caches_value) {
-                        for (auto& [fallback_eg, sub] : found_any_ev->second.subscriptions_) {
-                            sub.initial_notification_received_ = true;
+            // An eventgroup subscription without an explicit event is stored under ANY_EVENT.
+            if (auto found_any_ev = found_si->second.find(ANY_EVENT); found_any_ev != found_si->second.end()) {
+                for (const auto eg : its_event->get_eventgroups()) {
+                    if (auto found_eg = found_any_ev->second.subscriptions_.find(eg);
+                        found_eg != found_any_ev->second.subscriptions_.end()) {
+                        has_active_subscription = true;
+                        if (its_event_caches_value) {
+                            found_eg->second.initial_notification_received_ = true;
                         }
                     }
                 }
             }
         }
     }
-    return has_active_subscription;
+
+    if (its_event->is_cache_placeholder()) {
+        return event_status_e::NOT_REGISTERED;
+    }
+    return has_active_subscription ? event_status_e::SUBSCRIBED : event_status_e::NOT_SUBSCRIBED;
 }
 
 void routing_manager_client::on_stop_offer_service(service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor,
@@ -2778,16 +2776,7 @@ void routing_manager_client::register_consumer_event(client_t _client, service_t
             its_event->set_reliability(determine_event_reliability());
             its_event->set_provided(false);
             its_event->set_cache_placeholder(false);
-            if (_eventgroups.size() == 0) { // No eventgroup specified
-                std::set<eventgroup_t> its_eventgroups;
-                its_eventgroups.insert(_notifier);
-                its_event->set_eventgroups(its_eventgroups);
-            } else {
-                for (auto eg : _eventgroups) {
-                    its_event->add_eventgroup(eg);
-                }
-            }
-
+            its_event->set_eventgroups(_eventgroups);
             its_event->set_epsilon_change_function(_epsilon_change_func);
             its_event->set_change_resets_cycle(_change_resets_cycle);
             its_event->set_update_cycle(_cycle);
@@ -2801,15 +2790,7 @@ void routing_manager_client::register_consumer_event(client_t _client, service_t
         its_event->set_reliability(determine_event_reliability());
         its_event->set_provided(false);
         its_event->set_cache_placeholder(_is_cache_placeholder);
-
-        if (_eventgroups.size() == 0) { // No eventgroup specified
-            std::set<eventgroup_t> its_eventgroups;
-            its_eventgroups.insert(_notifier);
-            its_event->set_eventgroups(its_eventgroups);
-        } else {
-            its_event->set_eventgroups(_eventgroups);
-        }
-
+        its_event->set_eventgroups(_eventgroups);
         its_event->set_epsilon_change_function(_epsilon_change_func);
         its_event->set_change_resets_cycle(_change_resets_cycle);
         its_event->set_update_cycle(_cycle);

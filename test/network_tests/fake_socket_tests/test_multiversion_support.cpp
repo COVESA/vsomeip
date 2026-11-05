@@ -3221,18 +3221,8 @@ TEST_F(test_multiversion_support_exclusive_events, an_exclusive_event_is_consuma
 // One provider, one consumer that requests without naming a major (so its events land in the
 // ANY_MAJOR bucket). Two fields share an eventgroup; the consumer subscribes to the group with
 // ANY_EVENT but only ever registers field_a_, so a notification for field_b_ arrives for an event
-// the host does not know -- deliver_notification()'s caching branch, gated by
-// has_subscribed_eventgroup().
-struct test_multiversion_any_major_requester : public multiversion_fixture {
-    void start_apps() {
-        start({{provider_ecu_, {provider_name_}}, {consumer_ecu_, {client_name_}}});
-
-        provider_ = get(provider_ecu_, provider_name_);
-        client_ = get(consumer_ecu_, client_name_);
-
-        await_registered({provider_, client_});
-    }
-
+// the consumer does not know. The derived fixtures decide where the provider lives.
+struct any_major_requester_base : public multiversion_fixture {
     std::string const provider_name_{"provider_v1"};
     std::string const client_name_{"client_v1"};
 
@@ -3252,11 +3242,40 @@ struct test_multiversion_any_major_requester : public multiversion_fixture {
         return message_checker{std::nullopt, std::nullopt, _event, vsomeip::message_type_e::MT_NOTIFICATION, _payload};
     }
 
+    app* provider_{nullptr};
+    app* client_{nullptr};
+};
+
+// Provider on another ECU: the notification for field_b_ stops at the consumer router --
+// deliver_notification()'s caching branch, gated by has_subscribed_eventgroup().
+struct test_multiversion_any_major_requester : public any_major_requester_base {
+    void start_apps() {
+        start({{provider_ecu_, {provider_name_}}, {consumer_ecu_, {client_name_}}});
+
+        provider_ = get(provider_ecu_, provider_name_);
+        client_ = get(consumer_ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
     ecu_setup provider_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
     ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
+};
 
-    app* provider_;
-    app* client_;
+// Provider on the client's ECU: the provider sends the notification for field_b_ straight to the
+// client, so it is routing_manager_client::cache_event_payload that meets the unknown event. It
+// registers a placeholder without eventgroups, which no subscription matches ~> NOT_REGISTERED.
+struct test_multiversion_any_major_requester_local_provider : public any_major_requester_base {
+    void start_apps() {
+        start({{ecu_, {provider_name_, client_name_}}});
+
+        provider_ = get(ecu_, provider_name_);
+        client_ = get(ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
+    ecu_setup ecu_{"single-ecu", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
 };
 
 TEST_F(test_multiversion_any_major_requester, unregistered_event_is_cached_for_an_any_major_requester) {
@@ -3285,6 +3304,117 @@ TEST_F(test_multiversion_any_major_requester, unregistered_event_is_cached_for_a
     EXPECT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_),
                                                       common::scaled_timeout(std::chrono::milliseconds(250))))
             << client_->message_record_;
+}
+
+TEST_F(test_multiversion_any_major_requester_local_provider, unregistered_event_from_a_local_provider_is_dropped_by_the_client) {
+    start_apps();
+
+    provider_->offer(interface_);
+
+    client_->get_application()->request_service(0x1000, 0x1);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_.instance_)));
+
+    // Registers only field_a_, subscribes the whole eventgroup (ANY_EVENT).
+    client_->subscribe_eventgroup_field(field_a_);
+    ASSERT_TRUE(client_->subscription_record_.wait_for_last(event_subscription::successfully_subscribed_to(field_a_)));
+
+    // field_b_ is unknown to the client at this point.
+    provider_->send_event(field_b_, payload_b_);
+    ASSERT_FALSE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_), std::chrono::milliseconds(250)))
+            << "a notification for an unregistered event was delivered" << client_->message_record_;
+
+    // Once registered, field_b_ is delivered. The value comes from the provider's initial field
+    // notification on subscribe, not from the client's cache: the placeholder never marks the
+    // initial notification as received, so subscribe() has nothing to replay.
+    client_->get_application()->request_event(0x1000, 0x1, event_b_, {shared_group_}, vsomeip::event_type_e::ET_FIELD, reliable_);
+    client_->get_application()->subscribe(0x1000, 0x1, shared_group_, 0x1, event_b_);
+
+    EXPECT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_),
+                                                      common::scaled_timeout(std::chrono::milliseconds(250))))
+            << client_->message_record_;
+}
+
+// One provider, one consumer, with a gate on the consumer router -> client connection so a
+// notification can be held in flight. Notifications for an eventgroup the client is not subscribed
+// to must not be delivered.
+struct test_multiversion_unsubscribed_eventgroup : public multiversion_fixture {
+    void start_apps() {
+        provider_ecu_.add_app(provider_name_);
+        consumer_ecu_.add_app(client_name_);
+        provider_ecu_.prepare();
+        consumer_ecu_.prepare();
+        ASSERT_TRUE(setup_data_pipe(client_name_, consumer_ecu_.router_name_, socket_role::client, r2c_gate_->get_data_pipe()));
+        provider_ecu_.start_apps();
+        consumer_ecu_.start_apps();
+
+        provider_ = get(provider_ecu_, provider_name_);
+        client_ = get(consumer_ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
+    std::string const provider_name_{"provider_v1"};
+    std::string const client_name_{"client_v1"};
+
+    static constexpr vsomeip::event_t event_a_{0x8001};
+    static constexpr vsomeip::event_t event_b_{0x8002};
+    static constexpr vsomeip::eventgroup_t group_one_{0x0001};
+    static constexpr vsomeip::eventgroup_t group_two_{0x0002};
+    static constexpr auto reliable_{vsomeip::reliability_type_e::RT_RELIABLE};
+
+    interface interface_{si(0x1), {}, {event_spec{event_a_, {group_one_}, reliable_}, event_spec{event_b_, {group_two_}, reliable_}}};
+
+    event_ids field_a_{interface_.instance_, event_a_, group_one_};
+    event_ids field_b_{interface_.instance_, event_b_, group_two_};
+
+    std::vector<unsigned char> const payload_a_{0xaa};
+    std::vector<unsigned char> const payload_b_{0xbb};
+
+    std::shared_ptr<command_gate> r2c_gate_ = command_gate::create("r2c");
+
+    message_checker notification(vsomeip::event_t _event, std::vector<unsigned char> const& _payload) const {
+        return message_checker{std::nullopt, std::nullopt, _event, vsomeip::message_type_e::MT_NOTIFICATION, _payload};
+    }
+
+    ecu_setup provider_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
+    ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
+
+    app* provider_;
+    app* client_;
+};
+
+// Exercises routing_manager_client's own check (cache_event_payload -> NOT_SUBSCRIBED): the router
+// forwards event_a_ while group_one_ is subscribed, the gate holds it, and the client unsubscribes
+// group_one_ before it lands. The ANY_EVENT entry still holds the group_two_ subscription, which
+// event_a_ is not part of, so the client must drop it.
+TEST_F(test_multiversion_unsubscribed_eventgroup, notification_in_flight_across_an_unsubscribe_is_dropped) {
+    start_apps();
+
+    provider_->offer(interface_);
+
+    client_->request_service(interface_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_.instance_)));
+
+    client_->subscribe_eventgroup_event(field_a_);
+    client_->subscribe_eventgroup_event(field_b_);
+    ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(field_a_)));
+    ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(field_b_)));
+
+    // Hold the first notification the router forwards to the client.
+    r2c_gate_->block_at(protocol::id_e::SEND_ID);
+    provider_->send_event(field_a_, payload_a_);
+    ASSERT_TRUE(r2c_gate_->wait_for_blocked()) << "event_a_ never reached the router -> client connection";
+
+    // Not app::unsubscribe_eventgroup: that also releases event_a_, which would make it unregistered.
+    client_->get_application()->unsubscribe(field_a_.si_.service_, field_a_.si_.instance_, group_one_, ANY_EVENT);
+
+    // Queued behind event_a_ on the same connection: once it is delivered, event_a_ was processed.
+    provider_->send_event(field_b_, payload_b_);
+    r2c_gate_->block(false);
+
+    ASSERT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_))) << client_->message_record_;
+    EXPECT_FALSE(client_->message_record_.wait_for_any(notification(event_a_, payload_a_), std::chrono::milliseconds(0)))
+            << "a notification held across the unsubscribe was delivered" << client_->message_record_;
 }
 
 /// Major 0 (DEFAULT_MAJOR) offered remotely, major 1 of the same instance offered locally.
