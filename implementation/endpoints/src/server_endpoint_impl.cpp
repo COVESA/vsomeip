@@ -155,10 +155,12 @@ bool server_endpoint_impl<Protocol>::send_intern(endpoint_type _target, const by
     // STEP 2: Get configured timings
     const service_t its_service = bithelper::read_uint16_be(&_data[VSOMEIP_SERVICE_POS_MIN]);
     const method_t its_method = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
+    // The interface version tells which major version's timings apply
+    const major_version_t its_major = _data[VSOMEIP_INTERFACE_VERSION_POS];
 
     std::chrono::nanoseconds its_debouncing(0), its_retention(0);
     if (its_service != VSOMEIP_SD_SERVICE && its_method != VSOMEIP_SD_METHOD) {
-        get_configured_times_from_endpoint(its_service, its_method, &its_debouncing, &its_retention);
+        get_configured_times_from_endpoint(its_service, its_major, its_method, &its_debouncing, &its_retention);
     }
 
     if (its_debouncing == std::chrono::nanoseconds::zero() && its_retention == std::chrono::nanoseconds::zero()) {
@@ -173,7 +175,7 @@ bool server_endpoint_impl<Protocol>::send_intern(endpoint_type _target, const by
     // STEP 3: Cancel the dispatch timer
     cancel_dispatch_timer(its_target_iterator);
 
-    const std::pair<service_t, method_t> its_identifier = std::make_pair(its_service, its_method);
+    const std::tuple<service_t, method_t, major_version_t> its_identifier{its_service, its_method, its_major};
     auto must_depart = [&]() {
         // STEP 4: Check if the passenger enters an empty train
         if (its_data.train_->passengers_.empty()) {
@@ -291,10 +293,11 @@ void server_endpoint_impl<Protocol>::send_segments(const tp::tp_split_messages_t
 
     const service_t its_service = bithelper::read_uint16_be(&(*(_segments[0]))[VSOMEIP_SERVICE_POS_MIN]);
     const method_t its_method = bithelper::read_uint16_be(&(*(_segments[0]))[VSOMEIP_METHOD_POS_MIN]);
+    const major_version_t its_major = (*(_segments[0]))[VSOMEIP_INTERFACE_VERSION_POS];
 
     std::chrono::nanoseconds its_debouncing(0), its_retention(0);
     if (its_service != VSOMEIP_SD_SERVICE && its_method != VSOMEIP_SD_METHOD) {
-        get_configured_times_from_endpoint(its_service, its_method, &its_debouncing, &its_retention);
+        get_configured_times_from_endpoint(its_service, its_major, its_method, &its_debouncing, &its_retention);
     }
     // update the trains minimal debounce time if necessary
     if (its_debouncing < its_data.train_->minimal_debounce_time_) {

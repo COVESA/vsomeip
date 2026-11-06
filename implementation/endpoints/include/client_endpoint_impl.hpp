@@ -97,7 +97,8 @@ protected:
 
     std::pair<message_buffer_ptr_t, uint32_t> get_front();
     virtual void send_queued(std::pair<message_buffer_ptr_t, uint32_t>& _entry) = 0;
-    virtual void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
+    virtual void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                                    std::chrono::nanoseconds* _debouncing,
                                                     std::chrono::nanoseconds* _maximum_retention) const = 0;
     void close_socket(bool _recreate_socket, bool _due_to_error);
     void close_socket_unlocked(bool _recreate_socket);

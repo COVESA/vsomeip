@@ -2059,28 +2059,30 @@ void configuration_impl::load_service(const boost::property_tree::ptree& _tree, 
             if (its_service.unicast_address_ == default_unicast_) {
                 // local services
                 if (its_service.reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{unicast_.to_string(), its_service.reliable_, its_service.service_instance_.service}] =
-                            &services_[its_service.service_instance_];
+                    services_by_ip_port_[{unicast_.to_string(), its_service.reliable_, its_service.service_instance_.service,
+                                          its_service.service_instance_.major}] = &services_[its_service.service_instance_];
                 }
                 if (its_service.unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{unicast_.to_string(), its_service.unreliable_, its_service.service_instance_.service}] =
-                            &services_[its_service.service_instance_];
+                    services_by_ip_port_[{unicast_.to_string(), its_service.unreliable_, its_service.service_instance_.service,
+                                          its_service.service_instance_.major}] = &services_[its_service.service_instance_];
                     // This is necessary as all udp server endpoints listen on
                     // INADDR_ANY instead of a specific address
                     services_by_ip_port_[{boost::asio::ip::address_v4::any().to_string(), its_service.unreliable_,
-                                          its_service.service_instance_.service}] = &services_[its_service.service_instance_];
+                                          its_service.service_instance_.service, its_service.service_instance_.major}] =
+                            &services_[its_service.service_instance_];
                     services_by_ip_port_[{boost::asio::ip::address_v6::any().to_string(), its_service.unreliable_,
-                                          its_service.service_instance_.service}] = &services_[its_service.service_instance_];
+                                          its_service.service_instance_.service, its_service.service_instance_.major}] =
+                            &services_[its_service.service_instance_];
                 }
             } else {
                 // remote services
                 if (its_service.reliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{its_service.unicast_address_, its_service.reliable_, its_service.service_instance_.service}] =
-                            &services_[its_service.service_instance_];
+                    services_by_ip_port_[{its_service.unicast_address_, its_service.reliable_, its_service.service_instance_.service,
+                                          its_service.service_instance_.major}] = &services_[its_service.service_instance_];
                 }
                 if (its_service.unreliable_ != ILLEGAL_PORT) {
-                    services_by_ip_port_[{its_service.unicast_address_, its_service.unreliable_, its_service.service_instance_.service}] =
-                            &services_[its_service.service_instance_];
+                    services_by_ip_port_[{its_service.unicast_address_, its_service.unreliable_, its_service.service_instance_.service,
+                                          its_service.service_instance_.major}] = &services_[its_service.service_instance_];
                 }
             }
         }
@@ -2805,14 +2807,14 @@ uint16_t configuration_impl::get_unreliable_port(service_t _service, instance_t 
 }
 
 void configuration_impl::get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target,
-                                                        method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                                        major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                         std::chrono::nanoseconds* _max_retention_time) const {
 
     if (_debounce_time == nullptr || _max_retention_time == nullptr) {
         return;
     }
 
-    if (auto its_service = find_service(_service, _ip_target, _port_target); its_service) {
+    if (auto its_service = find_service(_service, _ip_target, _port_target, _major); its_service) {
         auto find_method = its_service->debounce_times_requests_.find(_method);
         if (find_method != its_service->debounce_times_requests_.end()) {
             *_debounce_time = find_method->second[0];
@@ -2826,13 +2828,13 @@ void configuration_impl::get_configured_timing_requests(service_t _service, cons
 }
 
 void configuration_impl::get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service,
-                                                         method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                                         major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                          std::chrono::nanoseconds* _max_retention_time) const {
     if (_debounce_time == nullptr || _max_retention_time == nullptr) {
         return;
     }
 
-    auto its_service = find_service(_service, _ip_service, _port_service);
+    auto its_service = find_service(_service, _ip_service, _port_service, _major);
     if (its_service) {
         auto find_method = its_service->debounce_times_responses_.find(_method);
         if (find_method != its_service->debounce_times_responses_.end()) {
@@ -3123,9 +3125,9 @@ bool configuration_impl::is_remote(const service& _service) const {
             && _service.unicast_address_ != unicast_.to_string() && _service.unicast_address_ != VSOMEIP_UNICAST_ADDRESS);
 }
 
-bool configuration_impl::get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address,
+bool configuration_impl::get_multicast(versioned_service_instance_t _si, eventgroup_t _eventgroup, std::string& _address,
                                        uint16_t& _port) const {
-    std::shared_ptr<eventgroup> its_eventgroup = find_eventgroup({_service, _instance}, _eventgroup);
+    std::shared_ptr<eventgroup> its_eventgroup = find_eventgroup(_si, _eventgroup);
     if (!its_eventgroup) {
         return false;
     }
@@ -3139,8 +3141,8 @@ bool configuration_impl::get_multicast(service_t _service, instance_t _instance,
     return true;
 }
 
-uint8_t configuration_impl::get_threshold(service_t _service, instance_t _instance, eventgroup_t _eventgroup) const {
-    std::shared_ptr<eventgroup> its_eventgroup = find_eventgroup({_service, _instance}, _eventgroup);
+uint8_t configuration_impl::get_threshold(versioned_service_instance_t _si, eventgroup_t _eventgroup) const {
+    std::shared_ptr<eventgroup> its_eventgroup = find_eventgroup(_si, _eventgroup);
     return (its_eventgroup ? its_eventgroup->threshold_ : 0);
 }
 
@@ -3156,14 +3158,13 @@ std::shared_ptr<client> configuration_impl::find_client(service_instance_t _si) 
     return nullptr;
 }
 
-void configuration_impl::get_event_update_properties(service_t _service, instance_t _instance, event_t _event,
-                                                     std::chrono::milliseconds& _cycle, bool& _change_resets_cycle,
-                                                     bool& _update_on_change) const {
+void configuration_impl::get_event_update_properties(versioned_service_instance_t _si, event_t _event, std::chrono::milliseconds& _cycle,
+                                                     bool& _change_resets_cycle, bool& _update_on_change) const {
 
-    const auto its_service = services_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR});
-    if (its_service != services_.end()) {
-        const auto its_events = its_service->second.events_.find(_event);
-        if (its_events != its_service->second.events_.end()) {
+    const auto its_service = find_service({_si.service, _si.instance}, _si.major);
+    if (its_service) {
+        const auto its_events = its_service->events_.find(_event);
+        if (its_events != its_service->events_.end()) {
             const auto& find_event = its_events->second;
             _cycle = find_event->cycle_;
             _change_resets_cycle = find_event->change_resets_cycle_;
@@ -3300,10 +3301,10 @@ bool configuration_impl::find_specific_port(uint16_t& _port, service_t _service,
     return true;
 }
 
-reliability_type_e configuration_impl::get_event_reliability(service_t _service, instance_t _instance, event_t _event) const {
+reliability_type_e configuration_impl::get_event_reliability(versioned_service_instance_t _si, event_t _event) const {
     reliability_type_e its_reliability(reliability_type_e::RT_UNKNOWN);
 
-    if (auto its_service = find_service({_service, _instance}); its_service) {
+    if (auto its_service = find_service({_si.service, _si.instance}, _si.major); its_service) {
         if (auto its_event = its_service->events_.find(_event); its_event != its_service->events_.end()) {
             its_reliability = its_event->second->reliability_;
         }
@@ -3311,10 +3312,10 @@ reliability_type_e configuration_impl::get_event_reliability(service_t _service,
     return its_reliability;
 }
 
-reliability_type_e configuration_impl::get_service_reliability(service_t _service, instance_t _instance) const {
+reliability_type_e configuration_impl::get_service_reliability(versioned_service_instance_t _si) const {
     reliability_type_e its_reliability(reliability_type_e::RT_UNKNOWN);
 
-    if (auto its_service = find_service({_service, _instance}); its_service) {
+    if (auto its_service = find_service({_si.service, _si.instance}, _si.major); its_service) {
         if (its_service->reliable_ != ILLEGAL_PORT) {
             if (its_service->unreliable_ != ILLEGAL_PORT) {
                 its_reliability = reliability_type_e::RT_BOTH;
@@ -3342,18 +3343,26 @@ const service* configuration_impl::find_service(service_instance_t _si, major_ve
     return nullptr;
 }
 
-const service* configuration_impl::find_service(service_t _service, const std::string& _address, uint16_t _port) const {
-    if (auto found_service = services_by_ip_port_.find({_address, _port, _service}); found_service != services_by_ip_port_.end()) {
+const service* configuration_impl::find_service(service_t _service, const std::string& _address, uint16_t _port,
+                                                major_version_t _major) const {
+    // The configuration of the major version itself on this port
+    if (auto found_service = services_by_ip_port_.find({_address, _port, _service, _major}); found_service != services_by_ip_port_.end()) {
         return found_service->second;
+    }
+
+    // The configuration of all major versions without a configuration of their own on this port
+    if (auto found_default = services_by_ip_port_.find({_address, _port, _service, ANY_MAJOR});
+        found_default != services_by_ip_port_.end()) {
+        return found_default->second;
     }
 
     return nullptr;
 }
 
-std::shared_ptr<eventgroup> configuration_impl::find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const {
+std::shared_ptr<eventgroup> configuration_impl::find_eventgroup(versioned_service_instance_t _si, eventgroup_t _eventgroup) const {
     std::shared_ptr<eventgroup> its_eventgroup;
 
-    if (auto its_service = find_service(_si); its_service) {
+    if (auto its_service = find_service({_si.service, _si.instance}, _si.major); its_service) {
         if (auto find_eventgroup = its_service->eventgroups_.find(_eventgroup); find_eventgroup != its_service->eventgroups_.end()) {
             its_eventgroup = find_eventgroup->second;
         }
@@ -3403,9 +3412,9 @@ bool configuration_impl::log_version() const {
     return log_version_;
 }
 
-bool configuration_impl::is_offered_remote(service_t _service, instance_t _instance) const {
-    uint16_t reliable_port = get_reliable_port(_service, _instance, ANY_MAJOR);
-    uint16_t unreliable_port = get_unreliable_port(_service, _instance, ANY_MAJOR);
+bool configuration_impl::is_offered_remote(versioned_service_instance_t _si) const {
+    uint16_t reliable_port = get_reliable_port(_si.service, _si.instance, _si.major);
+    uint16_t unreliable_port = get_unreliable_port(_si.service, _si.instance, _si.major);
     return (reliable_port != ILLEGAL_PORT || unreliable_port != ILLEGAL_PORT);
 }
 
@@ -3758,6 +3767,8 @@ void configuration_impl::load_service_debounce(const boost::property_tree::ptree
 
     service_t its_service(0);
     instance_t its_instance(0);
+    major_version_t its_major(ANY_MAJOR);
+    bool has_valid_major(true);
     std::unordered_map<event_t, std::shared_ptr<debounce_filter_impl_t>> its_debounces;
 
     for (auto i = _tree.begin(); i != _tree.end(); ++i) {
@@ -3781,19 +3792,40 @@ void configuration_impl::load_service_debounce(const boost::property_tree::ptree
             its_converter >> its_instance;
         } else if (its_key == "events") {
             load_events_debounce(i->second, its_debounces);
+        } else if (its_key == "major") {
+            if (its_value.size() > 1 && its_value[0] == '0' && its_value[1] == 'x') {
+                its_converter << std::hex << its_value;
+            } else {
+                its_converter << std::dec << its_value;
+            }
+            // Read into a wider type: major_version_t is a byte, which a stream extracts as a character
+            uint32_t its_read_major(ANY_MAJOR);
+            // ANY_MAJOR is a wildcard, not a version a service can be offered with
+            if (!(its_converter >> its_read_major) || its_read_major >= ANY_MAJOR) {
+                has_valid_major = false;
+            } else {
+                its_major = static_cast<major_version_t>(its_read_major);
+            }
         }
+    }
+
+    if (!has_valid_major) {
+        VSOMEIP_ERROR_P << "Ignoring debounce configuration of service [" << hex4(its_service) << "." << hex4(its_instance)
+                        << "] without a valid major version";
+        return;
     }
 
     // TODO: Improve error handling!
     if (its_service > 0 && its_instance > 0 && !its_debounces.empty()) {
-        const auto search = debounces_.find(service_instance_t{its_service, its_instance});
+        const auto search = _debounces.find(versioned_service_instance_t{its_service, its_instance, its_major});
 
-        if (search != debounces_.end()) {
-            VSOMEIP_ERROR << "Multiple debounce configurations for service " << hex4(its_service) << "." << hex4(its_instance);
+        if (search != _debounces.end()) {
+            VSOMEIP_ERROR << "Multiple debounce configurations for service "
+                          << versioned_service_instance_t{its_service, its_instance, its_major};
             return;
         }
 
-        _debounces[service_instance_t{its_service, its_instance}] = its_debounces;
+        _debounces[versioned_service_instance_t{its_service, its_instance, its_major}] = its_debounces;
     }
 }
 
@@ -4266,9 +4298,13 @@ void configuration_impl::load_secure_service(const boost::property_tree::ptree& 
     }
 }
 
-std::shared_ptr<debounce_filter_impl_t> configuration_impl::get_default_debounce(service_t _service, instance_t _instance,
-                                                                                 event_t _event) const {
-    const auto generic_search = debounces_.find(service_instance_t{_service, _instance});
+std::shared_ptr<debounce_filter_impl_t> configuration_impl::get_default_debounce(versioned_service_instance_t _si, event_t _event) const {
+    // The configuration of the major version itself
+    auto generic_search = debounces_.find(_si);
+    if (generic_search == debounces_.end()) {
+        // The configuration of all major versions without a configuration of their own
+        generic_search = debounces_.find(versioned_service_instance_t{_si.service, _si.instance, ANY_MAJOR});
+    }
     if (generic_search != debounces_.end()) {
         const auto found_event = generic_search->second.find(_event);
         if (found_event != generic_search->second.end()) {
@@ -4278,11 +4314,16 @@ std::shared_ptr<debounce_filter_impl_t> configuration_impl::get_default_debounce
     return nullptr;
 }
 
-std::shared_ptr<debounce_filter_impl_t> configuration_impl::get_debounce(const std::string& _name, service_t _service, instance_t _instance,
+std::shared_ptr<debounce_filter_impl_t> configuration_impl::get_debounce(const std::string& _name, versioned_service_instance_t _si,
                                                                          event_t _event) const {
     auto its_application{applications_.find(_name)};
     if (its_application != applications_.end()) {
-        const auto search = its_application->second.debounces_.find(service_instance_t{_service, _instance});
+        // The configuration of the major version itself
+        auto search = its_application->second.debounces_.find(_si);
+        if (search == its_application->second.debounces_.end()) {
+            // The configuration of all major versions without a configuration of their own
+            search = its_application->second.debounces_.find(versioned_service_instance_t{_si.service, _si.instance, ANY_MAJOR});
+        }
         if (search != its_application->second.debounces_.end()) {
             const auto found_event = search->second.find(_event);
             if (found_event != search->second.end()) {

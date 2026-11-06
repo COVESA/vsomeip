@@ -464,14 +464,15 @@ bool udp_server_endpoint_impl::send_queued_unlocked(const target_data_iterator_t
     }
 }
 
-void udp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void udp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
 
     // Shall not use the lock
 
     configuration_->get_configured_timing_responses(_service, udp_server_endpoint_base_impl::local_.address().to_string(),
-                                                    udp_server_endpoint_base_impl::local_.port(), _method, _debouncing, _maximum_retention);
+                                                    udp_server_endpoint_base_impl::local_.port(), _major, _method, _debouncing,
+                                                    _maximum_retention);
 }
 
 bool udp_server_endpoint_impl::is_joined(const std::string& _address) const {

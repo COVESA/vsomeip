@@ -99,7 +99,8 @@ protected:
     virtual bool send_intern(endpoint_type _target, const byte_t* _data, uint32_t _port);
     // The caller must hold the `mutex_` lock
     virtual bool send_queued(const target_data_iterator_type _it) = 0;
-    virtual void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
+    virtual void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                                    std::chrono::nanoseconds* _debouncing,
                                                     std::chrono::nanoseconds* _maximum_retention) const = 0;
 
     virtual void print_status() = 0;

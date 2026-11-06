@@ -106,10 +106,12 @@ public:
     bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const;
     uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const;
 
-    void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
-                                        std::chrono::nanoseconds* _debounce_time, std::chrono::nanoseconds* _max_retention_time) const;
-    void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service, method_t _method,
-                                         std::chrono::nanoseconds* _debounce_time, std::chrono::nanoseconds* _max_retention_time) const;
+    void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, major_version_t _major,
+                                        method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                        std::chrono::nanoseconds* _max_retention_time) const;
+    void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service, major_version_t _major,
+                                         method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                         std::chrono::nanoseconds* _max_retention_time) const;
 
     bool is_someip(service_t _service, instance_t _instance) const;
 
@@ -140,11 +142,11 @@ public:
 
     std::set<std::pair<service_t, instance_t>> get_remote_services() const;
 
-    bool get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address, uint16_t& _port) const;
+    bool get_multicast(versioned_service_instance_t _si, eventgroup_t _eventgroup, std::string& _address, uint16_t& _port) const;
 
-    uint8_t get_threshold(service_t _service, instance_t _instance, eventgroup_t _eventgroup) const;
+    uint8_t get_threshold(versioned_service_instance_t _si, eventgroup_t _eventgroup) const;
 
-    void get_event_update_properties(service_t _service, instance_t _instance, event_t _event, std::chrono::milliseconds& _cycle,
+    void get_event_update_properties(versioned_service_instance_t _si, event_t _event, std::chrono::milliseconds& _cycle,
                                      bool& _change_resets_cycle, bool& _update_on_change_) const;
 
     uint32_t get_max_message_size_local() const;
@@ -152,7 +154,7 @@ public:
     uint32_t get_max_message_size_unreliable() const;
     uint32_t get_buffer_shrink_threshold() const;
 
-    bool is_offered_remote(service_t _service, instance_t _instance) const;
+    bool is_offered_remote(versioned_service_instance_t _si) const;
 
     bool log_version() const;
     /**
@@ -163,9 +165,9 @@ public:
 
     bool is_local_service(service_t _service, instance_t _instance) const;
 
-    reliability_type_e get_event_reliability(service_t _service, instance_t _instance, event_t _event) const;
+    reliability_type_e get_event_reliability(versioned_service_instance_t _si, event_t _event) const;
 
-    reliability_type_e get_service_reliability(service_t _service, instance_t _instance) const;
+    reliability_type_e get_service_reliability(versioned_service_instance_t _si) const;
 
     // Service Discovery configuration
     bool is_sd_enabled() const;
@@ -214,9 +216,8 @@ public:
     ttl_map_t get_ttl_factor_offers() const;
     ttl_map_t get_ttl_factor_subscribes() const;
 
-    std::shared_ptr<debounce_filter_impl_t> get_default_debounce(service_t _service, instance_t _instance, event_t _event) const;
-    std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, service_t _service, instance_t _instance,
-                                                         event_t _event) const;
+    std::shared_ptr<debounce_filter_impl_t> get_default_debounce(versioned_service_instance_t _si, event_t _event) const;
+    std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, versioned_service_instance_t _si, event_t _event) const;
 
     endpoint_queue_limit_t get_endpoint_queue_limit(const std::string& _address, uint16_t _port) const;
     endpoint_queue_limit_t get_endpoint_queue_limit_local() const;
@@ -368,7 +369,7 @@ private:
     servicegroup* find_servicegroup(const std::string& _name) const;
     std::shared_ptr<client> find_client(service_instance_t _si) const;
 
-    std::shared_ptr<eventgroup> find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const;
+    std::shared_ptr<eventgroup> find_eventgroup(versioned_service_instance_t _si, eventgroup_t _eventgroup) const;
     bool find_port(uint16_t& _port, uint16_t _remote, bool _reliable, std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
     bool find_specific_port(uint16_t& _port, service_t _service, instance_t _instance, bool _reliable,
                             std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
@@ -401,7 +402,7 @@ private:
 
 private:
     const service* find_service(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
-    const service* find_service(service_t _service, const std::string& _address, uint16_t _port) const;
+    const service* find_service(service_t _service, const std::string& _address, uint16_t _port, major_version_t _major) const;
 
 private:
     const std::string default_unicast_;
@@ -444,8 +445,8 @@ protected:
 
     std::unordered_map<versioned_service_instance_t, service> services_;
 
-    // (IP, port, service)
-    std::map<std::tuple<std::string, uint16_t, service_t>, service*> services_by_ip_port_;
+    // (IP, port, service, major): major versions can share a port, the interface version of a message tells them apart
+    std::map<std::tuple<std::string, uint16_t, service_t, major_version_t>, service*> services_by_ip_port_;
 
     std::set<suppress_t> suppress_events_;
     bool is_suppress_events_enabled_;

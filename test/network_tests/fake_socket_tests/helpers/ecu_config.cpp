@@ -5,6 +5,7 @@
 
 #include "ecu_config.hpp"
 
+#include <algorithm>
 #include <map>
 #include <sstream>
 
@@ -96,6 +97,21 @@ ecu_config& ecu_config::with_major_version(service_instance _si) {
     return *this;
 }
 
+ecu_config& ecu_config::with_debounce(service_instance _si, vsomeip::event_t _event, std::chrono::milliseconds _interval, bool _has_major) {
+    debounces_.push_back({_si, _has_major, _event, _interval});
+    return *this;
+}
+
+ecu_config& ecu_config::with_application_debounce(std::string const& _app, service_instance _si, vsomeip::event_t _event,
+                                                  std::chrono::milliseconds _interval, bool _has_major) {
+    auto its_app = std::find_if(apps_.begin(), apps_.end(), [&_app](application_config const& _known) { return _known.name_ == _app; });
+    if (its_app == apps_.end()) {
+        its_app = apps_.insert(apps_.end(), application_config{_app, std::nullopt});
+    }
+    its_app->debounces_.push_back({_si, _has_major, _event, _interval});
+    return *this;
+}
+
 ecu_config& ecu_config::with_initial_delay(uint32_t min, uint32_t max) {
     service_discovery_.initial_delay_min_ = min;
     service_discovery_.initial_delay_max_ = max;
@@ -148,6 +164,10 @@ void to_json(std::ostringstream& o, const application_config& app) {
     if (app.threads_) {
         o << R"(, "threads" : ")" << *app.threads_ << "\"";
     }
+    if (!app.debounces_.empty()) {
+        o << R"(, "debounce" : )";
+        write_array(o, app.debounces_);
+    }
     o << " }";
 }
 
@@ -156,6 +176,15 @@ void to_json(std::ostringstream& o, const event_config& event) {
     o << R"(, "is_field" : ")" << (event.is_field_ ? "true" : "false") << "\"";
     o << R"(, "is_reliable" : ")" << (event.is_reliable_ ? "true" : "false") << "\"";
     o << " }";
+}
+
+void to_json(std::ostringstream& o, const debounce_config& debounce) {
+    o << R"({ "service" : ")" << to_hex(debounce.si_.service_) << R"(", "instance" : ")" << to_hex(debounce.si_.instance_) << "\"";
+    if (debounce.has_major_) {
+        o << R"(, "major" : ")" << static_cast<int>(debounce.si_.major_) << "\"";
+    }
+    o << R"(, "events" : [ { "event" : ")" << to_hex(debounce.event_id_) << R"(", "interval" : ")" << debounce.interval_.count()
+      << R"(" } ] })";
 }
 
 void to_json(std::ostringstream& o, vsomeip::event_t event_id) {
@@ -385,6 +414,12 @@ std::string to_json_string(const ecu_config& cfg) {
     if (!cfg.secure_services_.empty()) {
         o << R"( "secure-services" : )";
         write_array(o, cfg.secure_services_);
+        o << ",";
+    }
+
+    if (!cfg.debounces_.empty()) {
+        o << R"( "debounce" : )";
+        write_array(o, cfg.debounces_);
         o << ",";
     }
 

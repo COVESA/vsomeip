@@ -574,7 +574,7 @@ void application_impl::release_service(service_t _service, instance_t _instance)
 void application_impl::subscribe(service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,
                                  event_t _event) {
     if (routing_) {
-        auto its_filter{configuration_->get_debounce(get_name(), _service, _instance, _event)};
+        auto its_filter{configuration_->get_debounce(get_name(), {_service, _instance, _major}, _event)};
         routing_->subscribe(client_, _service, _instance, _eventgroup, _major, _event, its_filter);
     }
 }
@@ -1012,7 +1012,8 @@ void application_impl::offer_event(service_t _service, instance_t _instance, eve
 
         if (_cycle == std::chrono::milliseconds::zero() && _change_resets_cycle == false && _update_on_change == true) {
 
-            configuration_->get_event_update_properties(_service, _instance, _notifier, _cycle, _change_resets_cycle, _update_on_change);
+            configuration_->get_event_update_properties({_service, _instance, ANY_MAJOR}, _notifier, _cycle, _change_resets_cycle,
+                                                        _update_on_change);
 
             // only interesting if it's a non-zero cycle time, since this causes load
             if (_cycle != std::chrono::milliseconds::zero()) {

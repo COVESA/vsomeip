@@ -219,11 +219,12 @@ bool tcp_server_endpoint_impl::send_queued(const target_data_iterator_type _it) 
     return must_erase;
 }
 
-void tcp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void tcp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
     configuration_->get_configured_timing_responses(_service, tcp_server_endpoint_base_impl::local_.address().to_string(),
-                                                    tcp_server_endpoint_base_impl::local_.port(), _method, _debouncing, _maximum_retention);
+                                                    tcp_server_endpoint_base_impl::local_.port(), _major, _method, _debouncing,
+                                                    _maximum_retention);
 }
 
 bool tcp_server_endpoint_impl::is_established_to(const std::shared_ptr<endpoint_definition>& _endpoint) {

@@ -343,7 +343,7 @@ bool routing_manager_impl::offer_service_unlocked(client_t _client, service_t _s
         return false;
     }
 
-    if (configuration_->is_offered_remote(_service, _instance)) {
+    if (configuration_->is_offered_remote({_service, _instance, _major})) {
         // mutex_ locked.
         // Search the time-point-keyed map for an entry matching this service instance.
         const versioned_service_instance_t si{_service, _instance, _major};
@@ -1092,7 +1092,7 @@ void routing_manager_impl::on_message(const byte_t* _data, length_t _length, boa
         // TODO: these checks always make sense!
         if (configuration_->is_security_enabled()) {
             if (utility::is_request(_data[VSOMEIP_MESSAGE_TYPE_POS])) {
-                if (!configuration_->is_offered_remote(its_service, its_instance)) {
+                if (!configuration_->is_offered_remote({its_service, its_instance, its_major})) {
                     VSOMEIP_ERROR_P << "Dropped request for service " << hex4(its_service) << "." << hex4(its_instance)
                                     << " that we do not offer from " << message_str();
                     return;
@@ -1214,7 +1214,7 @@ void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, serv
         unset_all_eventpayloads(_service, _instance, _major);
         clear_service_info(_service, _instance, _major);
 
-        if (discovery_ && configuration_->is_offered_remote(_service, _instance)) {
+        if (discovery_ && configuration_->is_offered_remote({_service, _instance, _major})) {
             if (!is_suspended()) {
                 versioned_service_instance_t si{_service, _instance, _major};
                 // Remove any existing entry for this service (stale window from a prior stop-offer).
@@ -3643,8 +3643,8 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                                           reliability_type_e _reliability, std::chrono::milliseconds _cycle, bool _change_resets_cycle,
                                           bool _update_on_change, epsilon_change_func_t _epsilon_change_func, bool _is_provided,
                                           bool _is_shadow, bool _is_cache_placeholder, std::scoped_lock<std::mutex> const&) {
-    auto determine_event_reliability = [this, &_service, &_instance, &_notifier, &_reliability]() {
-        reliability_type_e its_reliability = configuration_->get_event_reliability(_service, _instance, _notifier);
+    auto determine_event_reliability = [this, &_service, &_instance, &_major, &_notifier, &_reliability]() {
+        reliability_type_e its_reliability = configuration_->get_event_reliability({_service, _instance, _major}, _notifier);
         if (its_reliability != reliability_type_e::RT_UNKNOWN) {
             // event was explicitly configured -> overwrite value passed via API
             return its_reliability;
@@ -3652,7 +3652,7 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
             // use value provided via API
             return _reliability;
         } else { // automatic mode, user service' reliability
-            return configuration_->get_service_reliability(_service, _instance);
+            return configuration_->get_service_reliability({_service, _instance, _major});
         }
     };
 
@@ -3744,7 +3744,8 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
         }
 
         if (_is_shadow && !_epsilon_change_func) {
-            std::shared_ptr<debounce_filter_impl_t> its_debounce = configuration_->get_default_debounce(_service, _instance, _notifier);
+            std::shared_ptr<debounce_filter_impl_t> its_debounce =
+                    configuration_->get_default_debounce({_service, _instance, _major}, _notifier);
             if (its_debounce) {
                 std::stringstream its_debounce_parameters;
                 its_debounce_parameters << "(on_change=" << (its_debounce->on_change_ ? "true" : "false") << ", ignore=[ ";
@@ -3759,7 +3760,8 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                     VSOMEIP_INFO << "Debounce configuration has no on_change/interval trigger: forwarding every update";
                 }
 
-                _epsilon_change_func = make_debounce_func(its_debounce);
+                _epsilon_change_func =
+                        make_debounce_func(std::make_shared<debounce_filter_impl_t>(static_cast<debounce_filter_t const&>(*its_debounce)));
 
             } else {
                 if (_is_shadow) {
@@ -4092,7 +4094,7 @@ std::shared_ptr<eventgroupinfo> routing_manager_impl::find_eventgroup(service_t 
             if (its_service_info) {
                 std::string its_multicast_address;
                 uint16_t its_multicast_port;
-                if (configuration_->get_multicast(_service, _instance, _eventgroup, its_multicast_address, its_multicast_port)) {
+                if (configuration_->get_multicast({_service, _instance, _major}, _eventgroup, its_multicast_address, its_multicast_port)) {
                     try {
                         its_info->set_multicast(boost::asio::ip::make_address(its_multicast_address), its_multicast_port);
                     } catch (...) {
@@ -4107,7 +4109,7 @@ std::shared_ptr<eventgroupinfo> routing_manager_impl::find_eventgroup(service_t 
                 // this eventgroupinfo. find_service(ANY_MAJOR) would resolve to the lowest known
                 // major, which on a host that also knows a remote offer of another major is wrong.
                 its_info->set_ttl(its_service_info->get_ttl());
-                its_info->set_threshold(configuration_->get_threshold(_service, _instance, _eventgroup));
+                its_info->set_threshold(configuration_->get_threshold({_service, _instance, _major}, _eventgroup));
             }
         }
     }

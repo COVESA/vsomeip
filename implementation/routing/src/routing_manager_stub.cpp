@@ -600,7 +600,7 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
                 auto its_service = reg.service_key_.service;
                 auto its_instance = reg.service_key_.instance;
 
-                if (reg.is_provided_ && !configuration_->is_offered_remote(its_service, its_instance)) {
+                if (reg.is_provided_ && !configuration_->is_offered_remote(reg.service_key_)) {
                     continue;
                 }
 

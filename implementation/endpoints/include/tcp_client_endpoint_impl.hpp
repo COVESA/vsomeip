@@ -48,8 +48,8 @@ public:
 private:
     void restart(bool _force, std::optional<disconnect_reason_e> _reason);
     void send_queued(std::pair<message_buffer_ptr_t, uint32_t>& _entry);
-    void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
-                                            std::chrono::nanoseconds* _maximum_retention) const;
+    void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                            std::chrono::nanoseconds* _debouncing, std::chrono::nanoseconds* _maximum_retention) const;
     bool is_magic_cookie(const message_buffer_ptr_t& _recv_buffer, size_t _offset) const;
     void send_magic_cookie(message_buffer_ptr_t& _buffer);
 

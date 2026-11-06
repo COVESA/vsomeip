@@ -19,10 +19,18 @@
 #include <vector>
 
 namespace vsomeip_v3::testing {
+struct debounce_config {
+    service_instance si_;
+    bool has_major_{false};
+    vsomeip::event_t event_id_{};
+    std::chrono::milliseconds interval_{};
+};
 struct application_config {
     std::string name_;
     std::optional<client_t> id_;
     std::optional<size_t> threads_ = std::nullopt;
+    // The application's own "debounce" entries
+    std::vector<debounce_config> debounces_{};
 };
 struct event_config {
     vsomeip::event_t event_id_{};
@@ -162,6 +170,18 @@ struct ecu_config {
     /// Configures the offered @p _si as a service of its own, used only for its major version.
     ecu_config& with_major_version(service_instance _si);
 
+    /// Debounces the notifications of event @p _event of the remote @p _si that this ECU forwards to its applications: at
+    /// most one per @p _interval, for every major version or, with @p _has_major, only for the one of @p _si. One call per
+    /// service instance and major version.
+    ecu_config& with_debounce(service_instance _si, vsomeip::event_t _event, std::chrono::milliseconds _interval, bool _has_major);
+
+    /// Debounces the notifications of event @p _event of the remote @p _si that application @p _app receives: at most one
+    /// per @p _interval, or every one with an @p _interval of zero, for every major version or, with @p _has_major, only
+    /// for the one of @p _si. Lists @p _app in apps_ unless it is there already. One call per application, service
+    /// instance and major version.
+    ecu_config& with_application_debounce(std::string const& _app, service_instance _si, vsomeip::event_t _event,
+                                          std::chrono::milliseconds _interval, bool _has_major);
+
     /// Adds an "acceptances" entry, i.e. the SD acceptance rules of one remote device.
     ecu_config& add_acceptance(acceptance_config rule);
 
@@ -183,6 +203,7 @@ struct ecu_config {
     std::optional<client_port_config> client_ports_ = client_port_config{.remote_ports_ = {30501, 30599}, .client_ports_ = {30491, 30499}};
     std::vector<acceptance_config> acceptances_;
     std::vector<service_instance> secure_services_;
+    std::vector<debounce_config> debounces_;
     bool sd_{true};
     service_discovery_config service_discovery_;
     bool uds_preferred_{false};

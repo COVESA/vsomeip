@@ -218,10 +218,10 @@ void udp_client_endpoint_impl::send_queued(std::pair<message_buffer_ptr_t, uint3
                         [this, self = shared_from_this(), buffer = _entry.first](auto ec, auto size) { send_cbk(ec, size, buffer); });
 }
 
-void udp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void udp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
-    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _method, _debouncing,
+    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _major, _method, _debouncing,
                                                    _maximum_retention);
 }
 

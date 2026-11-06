@@ -2742,18 +2742,9 @@ void routing_manager_client::register_consumer_event(client_t _client, service_t
                                                      epsilon_change_func_t _epsilon_change_func, bool _is_cache_placeholder,
                                                      std::scoped_lock<std::mutex> const& _lock) {
 
-    auto determine_event_reliability = [this, &_service, &_instance, &_notifier, &_reliability]() {
-        reliability_type_e its_reliability = configuration_->get_event_reliability(_service, _instance, _notifier);
-        if (its_reliability != reliability_type_e::RT_UNKNOWN) {
-            // event was explicitly configured -> overwrite value passed via API
-            return its_reliability;
-        } else if (_reliability != reliability_type_e::RT_UNKNOWN) {
-            // use value provided via API
-            return _reliability;
-        } else { // automatic mode, user service' reliability
-            return configuration_->get_service_reliability(_service, _instance);
-        }
-    };
+    // Not set on this client's copy of the event, as nothing on the client reads it. The router
+    // determines the reliability itself, from the configuration of the major version it registers.
+    (void)_reliability;
 
     auto its_event = find_consumed_event(_service, _instance, _notifier, _lock);
     bool transfer_subscriptions_from_any_event(false);
@@ -2782,7 +2773,6 @@ void routing_manager_client::register_consumer_event(client_t _client, service_t
                 its_event->unset_payload(true);
             }
             its_event->set_type(_type);
-            its_event->set_reliability(determine_event_reliability());
             its_event->set_provided(false);
             its_event->set_cache_placeholder(false);
             its_event->set_eventgroups(_eventgroups);
@@ -2796,7 +2786,6 @@ void routing_manager_client::register_consumer_event(client_t _client, service_t
         its_event->set_instance(_instance);
         its_event->set_event(_notifier);
         its_event->set_type(_type);
-        its_event->set_reliability(determine_event_reliability());
         its_event->set_provided(false);
         its_event->set_cache_placeholder(_is_cache_placeholder);
         its_event->set_eventgroups(_eventgroups);

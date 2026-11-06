@@ -322,7 +322,7 @@ TEST(someip_npdu_test, send_different_payloads) {
                     its_configuration->get_unicast_address(npdu_test::service_ids[service_id], npdu_test::instance_ids[service_id]),
                     its_configuration->get_unreliable_port(npdu_test::service_ids[service_id], npdu_test::instance_ids[service_id],
                                                            vsomeip::DEFAULT_MAJOR),
-                    npdu_test::method_ids[service_id][method_id], &debounce, &retention);
+                    vsomeip::DEFAULT_MAJOR, npdu_test::method_ids[service_id][method_id], &debounce, &retention);
             if (debounce == std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_DEBOUNCING_NANO)
                 && retention == std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_MAXIMUM_RETENTION_NANO)) {
                 // no timings specified don't don't sleep after sending...

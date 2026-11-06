@@ -61,7 +61,7 @@ TEST_F(send_intern_test, sd_message_takes_fast_path_and_skips_config_lookup) {
     // Even if debounce/retention is configured for the SD identifier,
     // it must never be looked up nor honored for SD messages.
     endpoint_->set_configured_times(VSOMEIP_SD_SERVICE, VSOMEIP_SD_METHOD, std::chrono::seconds(5), std::chrono::seconds(5));
-    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(_, _, _, _)).Times(0);
+    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(_, _, _, _, _)).Times(0);
 
     message_buffer_ptr_t its_sent_buffer;
     EXPECT_CALL(*endpoint_, send_queued(_)).Times(1).WillOnce([&its_sent_buffer](const target_data_iterator_type _it) {
@@ -78,6 +78,16 @@ TEST_F(send_intern_test, sd_message_takes_fast_path_and_skips_config_lookup) {
     ASSERT_NE(it, endpoint_->targets_.end());
     EXPECT_TRUE(it->second.train_->passengers_.empty());
     EXPECT_TRUE(it->second.train_->buffer_->empty());
+}
+
+TEST_F(send_intern_test, configured_times_are_looked_up_for_the_major_version_of_the_message) {
+    // The interface version of the message, not a fixed one, selects the major version whose
+    // debounce/retention times apply
+    auto its_message = make_message(0x1234, 0x5678);
+    its_message[VSOMEIP_INTERFACE_VERSION_POS] = 0x02;
+    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(service_t{0x1234}, major_version_t{0x02}, method_t{0x5678}, _, _)).Times(1);
+
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_message.data(), static_cast<uint32_t>(its_message.size())));
 }
 
 TEST_F(send_intern_test, non_zero_debounce_joins_train_instead_of_departing_immediately) {
@@ -147,6 +157,28 @@ TEST_F(send_intern_test, repeating_same_identifier_forces_previous_train_to_depa
 
     EXPECT_EQ(1u, it->second.train_->passengers_.size());
     EXPECT_EQ(its_second.size(), it->second.train_->buffer_->size());
+}
+
+TEST_F(send_intern_test, same_identifier_of_two_major_versions_coalesces_into_the_same_train) {
+    using namespace std::chrono_literals;
+    endpoint_->set_configured_times(0x1111, 0x0001, 0ns, 100ms);
+
+    // The same (service, method) of two major versions are two different messages: unlike a repeat
+    // within one major version, the second one joins the train of the first.
+    EXPECT_CALL(*endpoint_, send_queued(_)).Times(0);
+
+    const auto its_first = make_message(0x1111, 0x0001, 0x0001);
+    auto its_second = make_message(0x1111, 0x0001, 0x0002);
+    its_second[VSOMEIP_INTERFACE_VERSION_POS] = 0x02;
+
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_first.data(), static_cast<uint32_t>(its_first.size())));
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_second.data(), static_cast<uint32_t>(its_second.size())));
+
+    auto it = endpoint_->targets_.find(target_);
+    ASSERT_NE(it, endpoint_->targets_.end());
+    EXPECT_TRUE(it->second.dispatched_trains_.empty());
+    EXPECT_EQ(2u, it->second.train_->passengers_.size());
+    EXPECT_EQ(its_first.size() + its_second.size(), it->second.train_->buffer_->size());
 }
 
 TEST_F(send_intern_test, full_train_buffer_forces_departure_of_distinct_identifier) {

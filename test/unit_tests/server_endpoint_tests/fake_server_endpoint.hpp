@@ -48,9 +48,9 @@ public:
         // Defaults so that tests which don't care about a particular
         // (service, method) pair - or about send_queued() at all - still get
         // sane behavior without having to set up their own actions.
-        ON_CALL(*this, get_configured_times_from_endpoint(::testing::_, ::testing::_, ::testing::_, ::testing::_))
-                .WillByDefault(::testing::DoAll(::testing::SetArgPointee<2>(std::chrono::nanoseconds::zero()),
-                                                ::testing::SetArgPointee<3>(std::chrono::nanoseconds::zero())));
+        ON_CALL(*this, get_configured_times_from_endpoint(::testing::_, ::testing::_, ::testing::_, ::testing::_, ::testing::_))
+                .WillByDefault(::testing::DoAll(::testing::SetArgPointee<3>(std::chrono::nanoseconds::zero()),
+                                                ::testing::SetArgPointee<4>(std::chrono::nanoseconds::zero())));
         ON_CALL(*this, send_queued(::testing::_)).WillByDefault([](const target_data_iterator_type _it) { return drain_queue(_it); });
     }
 
@@ -63,13 +63,13 @@ public:
     using server_endpoint_impl<boost::asio::ip::udp>::get_client_target;
 
     // Configures the debounce/retention values get_configured_times_from_endpoint()
-    // reports for a given (service, method), the same way the real
+    // reports for a given (service, method) of any major version, the same way the real
     // configuration lookup would. Kept as a thin helper over ON_CALL so that
     // test bodies don't need to know about gmock actions/matchers.
     void set_configured_times(service_t _service, method_t _method, std::chrono::nanoseconds _debouncing,
                               std::chrono::nanoseconds _retention) {
-        ON_CALL(*this, get_configured_times_from_endpoint(_service, _method, ::testing::_, ::testing::_))
-                .WillByDefault(::testing::DoAll(::testing::SetArgPointee<2>(_debouncing), ::testing::SetArgPointee<3>(_retention)));
+        ON_CALL(*this, get_configured_times_from_endpoint(_service, ::testing::_, _method, ::testing::_, ::testing::_))
+                .WillByDefault(::testing::DoAll(::testing::SetArgPointee<3>(_debouncing), ::testing::SetArgPointee<4>(_retention)));
     }
 
     void set_max_message_size(uint32_t _size) { max_message_size_ = _size; }
@@ -79,8 +79,8 @@ public:
     void init(const endpoint_type&, boost::system::error_code&) override { }
 
     MOCK_METHOD(bool, send_queued, (const target_data_iterator_type), (override));
-    MOCK_METHOD(void, get_configured_times_from_endpoint, (service_t, method_t, std::chrono::nanoseconds*, std::chrono::nanoseconds*),
-                (const, override));
+    MOCK_METHOD(void, get_configured_times_from_endpoint,
+                (service_t, major_version_t, method_t, std::chrono::nanoseconds*, std::chrono::nanoseconds*), (const, override));
 
     void print_status() override { }
     bool is_reliable() const override { return false; }

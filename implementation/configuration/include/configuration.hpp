@@ -32,6 +32,7 @@
 
 #include "../../runtime/include/routing_application.hpp"
 #include "../../security/include/policy.hpp"
+#include "../../utility/include/common_types.hpp"
 
 namespace vsomeip_v3 {
 
@@ -140,11 +141,11 @@ public:
     virtual bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const = 0;
     virtual uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const = 0;
 
-    virtual void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
-                                                std::chrono::nanoseconds* _debounce_time,
+    virtual void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target,
+                                                major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                 std::chrono::nanoseconds* _max_retention_time) const = 0;
     virtual void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service,
-                                                 method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                                 major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                  std::chrono::nanoseconds* _max_retention_time) const = 0;
 
     virtual bool is_someip(service_t _service, instance_t _instance) const = 0;
@@ -154,12 +155,12 @@ public:
 
     virtual std::set<std::pair<service_t, instance_t>> get_remote_services() const = 0;
 
-    virtual bool get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address,
+    virtual bool get_multicast(versioned_service_instance_t _si, eventgroup_t _eventgroup, std::string& _address,
                                uint16_t& _port) const = 0;
 
-    virtual uint8_t get_threshold(service_t _service, instance_t _instance, eventgroup_t _eventgroup) const = 0;
+    virtual uint8_t get_threshold(versioned_service_instance_t _si, eventgroup_t _eventgroup) const = 0;
 
-    virtual void get_event_update_properties(service_t _service, instance_t _instance, event_t _event, std::chrono::milliseconds& _cycle,
+    virtual void get_event_update_properties(versioned_service_instance_t _si, event_t _event, std::chrono::milliseconds& _cycle,
                                              bool& _change_resets_cycle, bool& _update_on_change_) const = 0;
 
     virtual client_t get_id(const std::string& _name) const = 0;
@@ -177,12 +178,12 @@ public:
     virtual uint32_t get_max_message_size_unreliable() const = 0;
     virtual uint32_t get_buffer_shrink_threshold() const = 0;
 
-    virtual bool is_offered_remote(service_t _service, instance_t _instance) const = 0;
+    virtual bool is_offered_remote(versioned_service_instance_t _si) const = 0;
 
     virtual bool is_local_service(service_t _service, instance_t _instance) const = 0;
 
-    virtual reliability_type_e get_event_reliability(service_t _service, instance_t _instance, event_t _event) const = 0;
-    virtual reliability_type_e get_service_reliability(service_t _service, instance_t _instance) const = 0;
+    virtual reliability_type_e get_event_reliability(versioned_service_instance_t _si, event_t _event) const = 0;
+    virtual reliability_type_e get_service_reliability(versioned_service_instance_t _si) const = 0;
 
     // Service Discovery configuration
     virtual bool is_sd_enabled() const = 0;
@@ -248,9 +249,8 @@ public:
     virtual ttl_map_t get_ttl_factor_subscribes() const = 0;
 
     // Debouncing
-    virtual std::shared_ptr<debounce_filter_impl_t> get_default_debounce(service_t _service, instance_t _instance,
-                                                                         event_t _event) const = 0;
-    virtual std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, service_t _service, instance_t _instance,
+    virtual std::shared_ptr<debounce_filter_impl_t> get_default_debounce(versioned_service_instance_t _si, event_t _event) const = 0;
+    virtual std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, versioned_service_instance_t _si,
                                                                  event_t _event) const = 0;
 
     // Queue size limit endpoints

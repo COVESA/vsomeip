@@ -364,10 +364,10 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
     EXPECT_TRUE(check<uint16_t>(its_reliable_port, _expected_reliable_port_4466_0321, "RELIABLE_PORT_4466_0321"));
     EXPECT_TRUE(check<uint16_t>(its_unreliable_port, _expected_unreliable_port_4466_0321, "UNRELIABLE_PORT_4466_0321"));
 
-    EXPECT_EQ(8u, its_configuration->get_threshold(0x7809, 0x1, 0x1111));
+    EXPECT_EQ(8u, its_configuration->get_threshold({0x7809, 0x1, vsomeip::DEFAULT_MAJOR}, 0x1111));
 
-    EXPECT_TRUE(its_configuration->is_offered_remote(0x1234, 0x0022));
-    EXPECT_FALSE(its_configuration->is_offered_remote(0x3333, 0x1));
+    EXPECT_TRUE(its_configuration->is_offered_remote({0x1234, 0x0022, vsomeip::ANY_MAJOR}));
+    EXPECT_FALSE(its_configuration->is_offered_remote({0x3333, 0x1, vsomeip::ANY_MAJOR}));
 
     EXPECT_TRUE(its_configuration->has_enabled_magic_cookies("10.0.2.15", 30506));
     EXPECT_FALSE(its_configuration->has_enabled_magic_cookies("10.0.2.15", 30503));
@@ -888,17 +888,280 @@ TEST(configuration_test, major_versions) {
 
     // the n-PDU timings of each major version are found through its own port
     std::chrono::nanoseconds its_debounce(0), its_retention(0);
-    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30501, 0x0001, &its_debounce, &its_retention);
+    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30501, 1, 0x0001, &its_debounce, &its_retention);
     EXPECT_EQ(its_debounce, std::chrono::milliseconds(5));
     EXPECT_EQ(its_retention, std::chrono::milliseconds(10));
-    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30503, 0x0001, &its_debounce, &its_retention);
+    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30503, 3, 0x0001, &its_debounce, &its_retention);
     EXPECT_EQ(its_debounce, std::chrono::milliseconds(7));
     EXPECT_EQ(its_retention, std::chrono::milliseconds(14));
 
     // ignored entries: a repeated major version, ANY_MAJOR and a major version that is no number
     EXPECT_EQ(conf->get_unreliable_port(0x1234, 0x0001, 2), vsomeip::ILLEGAL_PORT);
-    EXPECT_FALSE(conf->is_offered_remote(0x9abc, 0x0001));
-    EXPECT_FALSE(conf->is_offered_remote(0x9abd, 0x0001));
+    EXPECT_FALSE(conf->is_offered_remote({0x9abc, 0x0001, vsomeip::ANY_MAJOR}));
+    EXPECT_FALSE(conf->is_offered_remote({0x9abd, 0x0001, vsomeip::ANY_MAJOR}));
+}
+
+TEST(configuration_test, major_versions_events_and_eventgroups) {
+    /// check that the events and eventgroups of a major version come from its own entry, else from the
+    /// entry without "major" (also for ANY_MAJOR). Without such an entry, neither ANY_MAJOR nor a major
+    /// version without an entry has a configuration.
+
+    write_config("major_versions_events.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "services":
+    [
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "unreliable": "30501",
+            "events": [ { "event": "0x8001", "is_reliable": "false", "cycle": "100" } ],
+            "eventgroups":
+            [
+                {
+                    "eventgroup": "0x0001",
+                    "events": [ "0x8001" ],
+                    "multicast": { "address": "224.225.226.233", "port": "32344" },
+                    "threshold": "2"
+                }
+            ]
+        },
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "major": "2",
+            "reliable": { "port": "30510" },
+            "events": [ { "event": "0x8001", "is_reliable": "true", "cycle": "200" } ],
+            "eventgroups": [ { "eventgroup": "0x0001", "events": [ "0x8001" ] } ]
+        },
+        { "service": "0x5678", "instance": "0x0001", "major": "2", "unreliable": "30602",
+          "events": [ { "event": "0x8001", "is_reliable": "false" } ] },
+        { "service": "0x5678", "instance": "0x0001", "major": "1", "reliable": { "port": "30601" },
+          "events": [ { "event": "0x8001", "is_reliable": "true" } ] }
+    ]
+}
+    )");
+
+    std::shared_ptr<vsomeip::configuration> conf = load_config("major_versions_events", "major_versions_events.json");
+    ASSERT_TRUE(conf);
+
+    // events: major 2 has its own reliability and cycle, all other major versions use the entry without "major"
+    std::chrono::milliseconds its_cycle(0);
+    bool its_change_resets_cycle(false), its_update_on_change(true);
+    EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, 2}, 0x8001), vsomeip::reliability_type_e::RT_RELIABLE);
+    conf->get_event_update_properties({0x1234, 0x0001, 2}, 0x8001, its_cycle, its_change_resets_cycle, its_update_on_change);
+    EXPECT_EQ(its_cycle, std::chrono::milliseconds(200));
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(1), vsomeip::DEFAULT_MAJOR, vsomeip::ANY_MAJOR}) {
+        EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, its_major}, 0x8001), vsomeip::reliability_type_e::RT_UNRELIABLE)
+                << "major " << static_cast<int>(its_major);
+        conf->get_event_update_properties({0x1234, 0x0001, its_major}, 0x8001, its_cycle, its_change_resets_cycle, its_update_on_change);
+        EXPECT_EQ(its_cycle, std::chrono::milliseconds(100)) << "major " << static_cast<int>(its_major);
+    }
+
+    // the reliability of events without a configuration follows the ports of the major version: major 2 has TCP only
+    EXPECT_EQ(conf->get_service_reliability({0x1234, 0x0001, 2}), vsomeip::reliability_type_e::RT_RELIABLE);
+    EXPECT_EQ(conf->get_service_reliability({0x1234, 0x0001, 1}), vsomeip::reliability_type_e::RT_UNRELIABLE);
+
+    // eventgroups: only the entry without "major" delivers eventgroup 1 by multicast
+    std::string its_address;
+    uint16_t its_port(0);
+    EXPECT_TRUE(conf->get_multicast({0x1234, 0x0001, 1}, 0x0001, its_address, its_port));
+    EXPECT_EQ(its_address, "224.225.226.233");
+    EXPECT_EQ(its_port, 32344);
+    EXPECT_EQ(conf->get_threshold({0x1234, 0x0001, 1}, 0x0001), 2u);
+    EXPECT_FALSE(conf->get_multicast({0x1234, 0x0001, 2}, 0x0001, its_address, its_port));
+    EXPECT_EQ(conf->get_threshold({0x1234, 0x0001, 2}, 0x0001), 0u);
+
+    // without an entry without "major": each configured major version has its own, ANY_MAJOR and an unconfigured one have nothing
+    EXPECT_EQ(conf->get_event_reliability({0x5678, 0x0001, 2}, 0x8001), vsomeip::reliability_type_e::RT_UNRELIABLE);
+    EXPECT_EQ(conf->get_event_reliability({0x5678, 0x0001, 1}, 0x8001), vsomeip::reliability_type_e::RT_RELIABLE);
+    EXPECT_EQ(conf->get_event_reliability({0x5678, 0x0001, vsomeip::ANY_MAJOR}, 0x8001), vsomeip::reliability_type_e::RT_UNKNOWN);
+    EXPECT_EQ(conf->get_event_reliability({0x5678, 0x0001, 3}, 0x8001), vsomeip::reliability_type_e::RT_UNKNOWN);
+    EXPECT_EQ(conf->get_service_reliability({0x5678, 0x0001, 3}), vsomeip::reliability_type_e::RT_UNKNOWN);
+
+    // so only the configured major versions are offered remotely
+    EXPECT_TRUE(conf->is_offered_remote({0x5678, 0x0001, 1}));
+    EXPECT_TRUE(conf->is_offered_remote({0x5678, 0x0001, 2}));
+    EXPECT_FALSE(conf->is_offered_remote({0x5678, 0x0001, 3}));
+    EXPECT_FALSE(conf->is_offered_remote({0x5678, 0x0001, vsomeip::ANY_MAJOR}));
+}
+
+TEST(configuration_test, major_versions_debounce_times) {
+    /// check that the n-PDU timings of a major version come from its own entry on the port, else from the
+    /// entry without "major" on the port (also for ANY_MAJOR). Without such an entry, a major version
+    /// without an entry of its own (also ANY_MAJOR) gets the defaults.
+
+    write_config("major_versions_debounce_times.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "services":
+    [
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "unreliable": "30501",
+            "debounce-times":
+            {
+                "requests": { "0x0001": { "debounce-time": "5", "maximum-retention-time": "10" } },
+                "responses": { "0x0001": { "debounce-time": "6", "maximum-retention-time": "12" } }
+            }
+        },
+        {
+            "service": "0x1234",
+            "instance": "0x0001",
+            "major": "2",
+            "unreliable": "30501",
+            "debounce-times":
+            {
+                "requests": { "0x0001": { "debounce-time": "7", "maximum-retention-time": "14" } },
+                "responses": { "0x0001": { "debounce-time": "8", "maximum-retention-time": "16" } }
+            }
+        },
+        { "service": "0x5678", "instance": "0x0001", "major": "1", "unreliable": "30601",
+          "debounce-times": { "requests": { "0x0001": { "debounce-time": "3", "maximum-retention-time": "6" } } } },
+        { "service": "0x5678", "instance": "0x0001", "major": "2", "unreliable": "30601",
+          "debounce-times": { "requests": { "0x0001": { "debounce-time": "4", "maximum-retention-time": "8" } } } }
+    ]
+}
+    )");
+
+    std::shared_ptr<vsomeip::configuration> conf = load_config("major_versions_debounce_times", "major_versions_debounce_times.json");
+    ASSERT_TRUE(conf);
+
+    // on the port it shares with the entry without "major", major 2 uses its own timings
+    std::chrono::nanoseconds its_debounce(0), its_retention(0);
+    conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30501, 2, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(7));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(14));
+    conf->get_configured_timing_responses(0x1234, "0.0.0.0", 30501, 2, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(8));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(16));
+
+    // all other major versions use the timings of the entry without "major", although it was loaded first
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(1), vsomeip::DEFAULT_MAJOR, vsomeip::ANY_MAJOR}) {
+        conf->get_configured_timing_requests(0x1234, "0.0.0.0", 30501, its_major, 0x0001, &its_debounce, &its_retention);
+        EXPECT_EQ(its_debounce, std::chrono::milliseconds(5)) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(its_retention, std::chrono::milliseconds(10)) << "major " << static_cast<int>(its_major);
+        conf->get_configured_timing_responses(0x1234, "0.0.0.0", 30501, its_major, 0x0001, &its_debounce, &its_retention);
+        EXPECT_EQ(its_debounce, std::chrono::milliseconds(6)) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(its_retention, std::chrono::milliseconds(12)) << "major " << static_cast<int>(its_major);
+    }
+
+    // without an entry without "major": each major version uses its own timings
+    conf->get_configured_timing_requests(0x5678, "0.0.0.0", 30601, 1, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(3));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(6));
+    conf->get_configured_timing_requests(0x5678, "0.0.0.0", 30601, 2, 0x0001, &its_debounce, &its_retention);
+    EXPECT_EQ(its_debounce, std::chrono::milliseconds(4));
+    EXPECT_EQ(its_retention, std::chrono::milliseconds(8));
+
+    // a major version without an entry on the port gets the default timings, ANY_MAJOR included, as it is
+    // not a version a message can be sent with
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(3), vsomeip::ANY_MAJOR}) {
+        conf->get_configured_timing_requests(0x5678, "0.0.0.0", 30601, its_major, 0x0001, &its_debounce, &its_retention);
+        EXPECT_EQ(its_debounce, std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_DEBOUNCING_NANO)) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(its_retention, std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_MAXIMUM_RETENTION_NANO))
+                << "major " << static_cast<int>(its_major);
+    }
+}
+
+TEST(configuration_test, major_versions_debounce) {
+    /// check that the debounce filters of a major version come from its own entry, else from the entry without "major".
+
+    write_config("major_versions_debounce.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "debounce":
+    [
+        { "service": "0x1234", "instance": "0x0001",
+          "events": [ { "event": "0x8001", "interval": "100" }, { "event": "0x8002", "interval": "150" } ] },
+        { "service": "0x1234", "instance": "0x0001", "major": "2", "events": [ { "event": "0x8001", "interval": "200" } ] },
+        { "service": "0x1234", "instance": "0x0001", "major": "2", "events": [ { "event": "0x8001", "interval": "300" } ] },
+        { "service": "0x5678", "instance": "0x0001", "major": "1", "events": [ { "event": "0x8001", "interval": "400" } ] },
+        { "service": "0x5678", "instance": "0x0001", "major": "255", "events": [ { "event": "0x8001", "interval": "500" } ] }
+    ]
+}
+    )");
+
+    std::shared_ptr<vsomeip::configuration> conf = load_config("major_versions_debounce", "major_versions_debounce.json");
+    ASSERT_TRUE(conf);
+
+    // major 2 uses the first entry of its own, all other major versions the entry without "major"
+    auto its_debounce = conf->get_default_debounce({0x1234, 0x0001, 2}, 0x8001);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 200);
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(1), vsomeip::DEFAULT_MAJOR, vsomeip::ANY_MAJOR}) {
+        its_debounce = conf->get_default_debounce({0x1234, 0x0001, its_major}, 0x8001);
+        ASSERT_TRUE(its_debounce) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(its_debounce->interval_, 100) << "major " << static_cast<int>(its_major);
+    }
+
+    // the entry of major 2 applies as a whole: it does not debounce the event that only the entry without "major" lists
+    EXPECT_FALSE(conf->get_default_debounce({0x1234, 0x0001, 2}, 0x8002));
+    its_debounce = conf->get_default_debounce({0x1234, 0x0001, 1}, 0x8002);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 150);
+
+    // without an entry without "major": a major version without an entry of its own is not debounced
+    its_debounce = conf->get_default_debounce({0x5678, 0x0001, 1}, 0x8001);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 400);
+    EXPECT_FALSE(conf->get_default_debounce({0x5678, 0x0001, 2}, 0x8001));
+    EXPECT_FALSE(conf->get_default_debounce({0x5678, 0x0001, vsomeip::ANY_MAJOR}, 0x8001));
+}
+
+TEST(configuration_test, major_versions_application_debounce) {
+    /// check that the debounce filters an application configures for a major version come from its own entry, else from
+    /// the entry without "major", as the ones of the routing manager do.
+
+    write_config("major_versions_application_debounce.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "applications":
+    [
+        {
+            "name": "debounce_app",
+            "id": "0x1001",
+            "debounce":
+            [
+                { "service": "0x1234", "instance": "0x0001",
+                  "events": [ { "event": "0x8001", "interval": "100" }, { "event": "0x8002", "interval": "150" } ] },
+                { "service": "0x1234", "instance": "0x0001", "major": "2", "events": [ { "event": "0x8001", "interval": "200" } ] },
+                { "service": "0x1234", "instance": "0x0001", "major": "2", "events": [ { "event": "0x8001", "interval": "300" } ] },
+                { "service": "0x5678", "instance": "0x0001", "major": "1", "events": [ { "event": "0x8001", "interval": "400" } ] },
+                { "service": "0x5678", "instance": "0x0001", "major": "255", "events": [ { "event": "0x8001", "interval": "500" } ] }
+            ]
+        }
+    ]
+}
+    )");
+
+    std::shared_ptr<vsomeip::configuration> conf =
+            load_config("major_versions_application_debounce", "major_versions_application_debounce.json");
+    ASSERT_TRUE(conf);
+
+    // major 2 uses the first entry of its own, all other major versions the entry without "major"
+    auto its_debounce = conf->get_debounce("debounce_app", {0x1234, 0x0001, 2}, 0x8001);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 200);
+    for (vsomeip::major_version_t its_major : {vsomeip::major_version_t(1), vsomeip::DEFAULT_MAJOR, vsomeip::ANY_MAJOR}) {
+        its_debounce = conf->get_debounce("debounce_app", {0x1234, 0x0001, its_major}, 0x8001);
+        ASSERT_TRUE(its_debounce) << "major " << static_cast<int>(its_major);
+        EXPECT_EQ(its_debounce->interval_, 100) << "major " << static_cast<int>(its_major);
+    }
+
+    // the entry of major 2 applies as a whole: it does not debounce the event that only the entry without "major" lists
+    EXPECT_FALSE(conf->get_debounce("debounce_app", {0x1234, 0x0001, 2}, 0x8002));
+    its_debounce = conf->get_debounce("debounce_app", {0x1234, 0x0001, 1}, 0x8002);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 150);
+
+    // without an entry without "major": a major version without an entry of its own is not debounced
+    its_debounce = conf->get_debounce("debounce_app", {0x5678, 0x0001, 1}, 0x8001);
+    ASSERT_TRUE(its_debounce);
+    EXPECT_EQ(its_debounce->interval_, 400);
+    EXPECT_FALSE(conf->get_debounce("debounce_app", {0x5678, 0x0001, 2}, 0x8001));
+    EXPECT_FALSE(conf->get_debounce("debounce_app", {0x5678, 0x0001, vsomeip::ANY_MAJOR}, 0x8001));
 }
 
 TEST(configuration_test, eventgroup_multiple_events) {
@@ -935,9 +1198,9 @@ TEST(configuration_test, eventgroup_multiple_events) {
     ASSERT_TRUE(conf);
 
     // All three events of the eventgroup must have been parsed and registered.
-    EXPECT_EQ(conf->get_event_reliability(0x1234, 0x0001, 0x8001), vsomeip::reliability_type_e::RT_UNRELIABLE);
-    EXPECT_EQ(conf->get_event_reliability(0x1234, 0x0001, 0x8002), vsomeip::reliability_type_e::RT_UNRELIABLE);
-    EXPECT_EQ(conf->get_event_reliability(0x1234, 0x0001, 0x8003), vsomeip::reliability_type_e::RT_UNRELIABLE);
+    EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8001), vsomeip::reliability_type_e::RT_UNRELIABLE);
+    EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8002), vsomeip::reliability_type_e::RT_UNRELIABLE);
+    EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8003), vsomeip::reliability_type_e::RT_UNRELIABLE);
 }
 
 int main(int argc, char** argv) {
