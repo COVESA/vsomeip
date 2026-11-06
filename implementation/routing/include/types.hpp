@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include <forward_list>
 #include <map>
 #include <memory>
+#include <tuple>
 #include <boost/asio/ip/address.hpp>
 
 #include <vsomeip/primitive_types.hpp>
@@ -20,6 +22,10 @@ class serviceinfo;
 class endpoint_definition;
 
 typedef std::map<versioned_service_instance_t, std::shared_ptr<serviceinfo>> versioned_services_t;
+
+// Offers the routing manager stub released from its pending offers (client, service, instance, major, minor), to be executed by
+// the routing manager.
+using pending_offers_to_execute_t = std::forward_list<std::tuple<client_t, service_t, instance_t, major_version_t, minor_version_t>>;
 
 class eventgroupinfo;
 

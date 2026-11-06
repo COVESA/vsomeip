@@ -12,6 +12,7 @@
 #include <vsomeip/vsomeip.hpp>
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -83,16 +84,27 @@ struct test_pending_offers_and_requests : public base_fake_socket_fixture {
     // Records every routing info entry for _si the router sends to _app.
     // Shared, as the handler is called on io threads until the apps are stopped, i.e. beyond the test body.
     std::shared_ptr<attribute_recorder<routing_info_change>> record_routing_info(std::string const& _app, service_instance const& _si) {
-        auto its_record = std::make_shared<attribute_recorder<routing_info_change>>();
+        return record_routing_info(_app, std::vector<service_instance>{_si}).at(_si.service_);
+    }
+
+    // Same for several services, one recorder per service: a connection holds a single handler, so one call must record them all.
+    std::map<service_t, std::shared_ptr<attribute_recorder<routing_info_change>>>
+    record_routing_info(std::string const& _app, std::vector<service_instance> const& _sis) {
+        std::map<service_t, std::shared_ptr<attribute_recorder<routing_info_change>>> its_records;
+        for (auto const& si : _sis) {
+            its_records.emplace(si.service_, std::make_shared<attribute_recorder<routing_info_change>>());
+        }
         set_custom_command_handler(
                 _app, routingmanager_name_,
-                [its_record, _si](command_message const& _msg) {
+                [its_records, _sis](command_message const& _msg) {
                     if (auto const* its_entries = _msg.payload_.get_if<std::vector<protocol::routing_info_entry_data>>();
                         _msg.id_ == protocol::id_e::ROUTING_INFO_ID && its_entries) {
                         for (auto const& e : *its_entries) {
                             for (auto const& s : e.services_) {
-                                if (s.key_.service == _si.service_ && s.key_.instance == _si.instance_) {
-                                    its_record->record({e.type_, e.client_});
+                                for (auto const& si : _sis) {
+                                    if (s.key_.service == si.service_ && s.key_.instance == si.instance_) {
+                                        its_records.at(si.service_)->record({e.type_, e.client_});
+                                    }
                                 }
                             }
                         }
@@ -100,7 +112,7 @@ struct test_pending_offers_and_requests : public base_fake_socket_fixture {
                     return false; // do not drop the message
                 },
                 socket_role::server);
-        return its_record;
+        return its_records;
     }
     std::shared_ptr<command_gate> router_to_provider_gate_ = command_gate::create("router_to_provider");
 
@@ -574,6 +586,329 @@ TEST_F(test_pending_offers_and_requests, pending_offer_dropped_when_challenger_d
     EXPECT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
             << "the router did not hand S over to provider_three (dead provider_two: " << hex4(provider_two_client)
             << "): " << routing_info->to_string();
+}
+
+TEST_F(test_pending_offers_and_requests, pending_offer_dropped_when_challenger_stops_offering) {
+    /**
+     * A challenger that stops offering while pending must be dropped: it must not block the next challenger nor get S.
+     *
+     * 0. provider offers S, consumer sees S and requests S2
+     * 1. provider_two offers S with the same major and minor
+     * 2. the router parks the offer as pending and pings the provider; the ping is held back
+     * 3. provider_two stops offering S
+     * 4. provider_three offers S: must become the pending offer
+     * 5. the provider dies
+     * 6. verify the consumer gets RIE_DELETE (provider), RIE_ADD (provider_three) and nothing else
+     **/
+    start_apps();
+    create_app(provider_name_three_);
+    auto* provider_three = start_client(provider_name_three_);
+    ASSERT_NE(provider_three, nullptr);
+    ASSERT_TRUE(provider_three->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    consumer_->request_service(service_instance_two_);
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+    auto const provider_three_client = provider_three->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers the same service";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    provider_two_->offer(service_instance_);
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the router did not ping the provider";
+
+    // 3.
+    TEST_LOG << "[step] provider_two stops offering the service";
+    provider_two_->stop_offer(service_instance_);
+    // commands of one client are handled in order, so S2 available = stop offer of S processed.
+    provider_two_->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals({})) << "the withdrawal of provider_two disturbed S: " << routing_info->to_string();
+
+    // 4.
+    TEST_LOG << "[step] provider_three offers the same service";
+    provider_three->offer(service_instance_);
+    // commands of one client are handled in order and a request is answered at once, so S2 available = offer of S processed.
+    provider_three->request_service(service_instance_two_);
+    ASSERT_TRUE(provider_three->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << provider_three->availability_record_;
+    EXPECT_TRUE(routing_info->equals({})) << "the offer of provider_three disturbed S: " << routing_info->to_string();
+
+    // 5.
+    TEST_LOG << "[step] stopping the provider";
+    stop_client(provider_name_);
+
+    // 6.
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_three_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the router did not hand S over to provider_three (withdrawn provider_two: " << hex4(provider_two_client)
+            << "): " << routing_info->to_string();
+    // anything announced for S on the provider's removal arrives before this stop offer.
+    provider_two_->stop_offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals(expected_routing_info)) << routing_info->to_string();
+}
+
+TEST_F(test_pending_offers_and_requests, stop_offer_of_a_rejected_third_app_keeps_the_pending_offer) {
+    /**
+     * A stop offer of a client that is neither the provider nor the challenger must leave the pending offer alone.
+     *
+     * 0. provider offers S, consumer sees S and requests S2
+     * 1. provider_two offers S with the same major and minor
+     * 2. the router parks the offer as pending and pings the provider; the ping is held back
+     * 3. provider_three offers S: rejected at once
+     * 4. provider_three stops offering S
+     * 5. the provider dies
+     * 6. verify the consumer gets RIE_DELETE (provider), RIE_ADD (provider_two) and nothing else
+     **/
+    start_apps();
+    create_app(provider_name_three_);
+    auto* provider_three = start_client(provider_name_three_);
+    ASSERT_NE(provider_three, nullptr);
+    ASSERT_TRUE(provider_three->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    consumer_->request_service(service_instance_two_);
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers the same service";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    provider_two_->offer(service_instance_);
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the router did not ping the provider";
+
+    // 3. + 4.
+    TEST_LOG << "[step] provider_three offers and stops offering the same service";
+    provider_three->offer(service_instance_);
+    provider_three->stop_offer(service_instance_);
+    // commands of one client are handled in order, so S2 available = stop offer of S processed.
+    provider_three->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals({})) << "provider_three disturbed S: " << routing_info->to_string();
+
+    // 5.
+    TEST_LOG << "[step] stopping the provider";
+    stop_client(provider_name_);
+
+    // 6.
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_two_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the stop offer of provider_three dropped the pending offer of provider_two: " << routing_info->to_string();
+    // Barrier instead of a negative wait: anything announced for S on the provider's removal arrives before this stop offer.
+    provider_three->stop_offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals(expected_routing_info)) << routing_info->to_string();
+}
+
+TEST_F(test_pending_offers_and_requests, pending_offer_executed_when_incumbent_stops_offering) {
+    /**
+     * The provider stops offering S while a challenger is pending: the router must hand S over at once, the late pong is a no-op.
+     *
+     * 0. provider offers S, consumer sees S
+     * 1. provider_two offers S with the same major and minor
+     * 2. the router parks the offer as pending and pings the provider; the ping is held back
+     * 3. the provider stops offering S: the consumer gets RIE_DELETE (provider), RIE_ADD (provider_two)
+     * 4. the ping is let through, the provider answers it
+     * 5. verify the pong changed nothing
+     * 6. provider_two stops offering S
+     * 7. verify the consumer gets RIE_DELETE (provider_two)
+     **/
+    start_apps();
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers the same service";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    provider_two_->offer(service_instance_);
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the router did not ping the provider";
+
+    // 3.
+    TEST_LOG << "[step] the provider stops offering the service";
+    provider_->stop_offer(service_instance_);
+    std::vector<routing_info_change> expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_two_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the router did not hand S over to provider_two: " << routing_info->to_string();
+
+    // 4.
+    TEST_LOG << "[step] letting the ping through";
+    router_to_provider_gate_->block(false);
+    ASSERT_TRUE(wait_for_command(provider_name_, routingmanager_name_, protocol::id_e::PONG_ID, socket_role::server,
+                                 common::scaled_timeout(std::chrono::seconds(3))))
+            << "the provider did not answer the ping";
+
+    // 5.
+    // commands of one client are handled in order, so S2 available = pong processed.
+    consumer_->request_service(service_instance_two_);
+    provider_->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals(expected_routing_info)) << "the pong disturbed the handover: " << routing_info->to_string();
+
+    // 6. + 7.
+    TEST_LOG << "[step] provider_two stops offering the service";
+    provider_two_->stop_offer(service_instance_);
+    expected_routing_info.push_back({protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_two_client});
+    EXPECT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "S is not offered by provider_two: " << routing_info->to_string();
+}
+
+TEST_F(test_pending_offers_and_requests, stop_offer_resolves_only_the_pending_offer_of_the_stopped_service) {
+    /**
+     * A challenger with pending offers on two services withdraws one of them: only that pending offer must go.
+     *
+     * 0. provider offers S and S2, consumer sees both
+     * 1. provider_two offers S and S2 with the same major and minor
+     * 2. the router parks both offers as pending and pings the provider; the ping is held back
+     * 3. provider_two stops offering S
+     * 4. the provider dies
+     * 5. verify the consumer gets RIE_DELETE (provider) for S and nothing else, RIE_DELETE (provider), RIE_ADD (provider_two) for S2
+     **/
+    start_apps();
+    provider_->offer(service_instance_two_);
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    consumer_->request_service(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_any(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    auto const its_records = record_routing_info(consumer_name_, std::vector<service_instance>{service_instance_, service_instance_two_});
+    auto const routing_info = its_records.at(service_instance_.service_);
+    auto const routing_info_two = its_records.at(service_instance_two_.service_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers both services";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    provider_two_->offer(service_instance_);
+    provider_two_->offer(service_instance_two_);
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the router did not ping the provider";
+
+    // 3.
+    TEST_LOG << "[step] provider_two stops offering S";
+    provider_two_->stop_offer(service_instance_);
+    // commands of one client are handled in order and a request is answered at once, so S2 available = stop offer of S processed.
+    provider_two_->request_service(service_instance_two_);
+    ASSERT_TRUE(provider_two_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << provider_two_->availability_record_;
+
+    // 4.
+    TEST_LOG << "[step] stopping the provider";
+    stop_client(provider_name_);
+
+    // 5.
+    std::vector<routing_info_change> const expected_routing_info_two{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_two_client}};
+    ASSERT_TRUE(routing_info_two->wait_for([&](auto const& _record) { return _record == expected_routing_info_two; }))
+            << "the stop offer of S dropped the pending offer of S2: " << routing_info_two->to_string();
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; })) << routing_info->to_string();
+    // anything announced for S on the provider's removal arrives before this stop offer.
+    provider_two_->stop_offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals(expected_routing_info)) << "the withdrawn offer of S was executed: " << routing_info->to_string();
+}
+
+TEST_F(test_pending_offers_and_requests, pending_rerequest_and_pending_offer_resolved_when_incumbent_stops_offering) {
+    /**
+     * A re-request and a challenger's offer wait for the same pong when the provider stops offering S: the re-request is
+     * dropped with the provider, the challenger gets S and the re-requesting consumer sees S available again from it.
+     *
+     * 0. provider offers S and S2, consumer uses S (which opens consumer -> provider)
+     * 1. the consumer -> provider connection breaks: the consumer marks S unavailable and re-requests it from the router
+     * 2. the router parks the re-request as pending and pings the provider; the ping is held back
+     * 3. provider_two offers S with the same major and minor: parked as pending on the same ping
+     * 4. the provider stops offering S
+     * 5. verify the consumer gets RIE_DELETE (provider), RIE_ADD (provider_two) and sees S available, without a pong
+     * 6. the ping is let through, the provider answers it; verify the pong changed nothing
+     **/
+    start_apps();
+    provider_->offer(service_instance_two_);
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    consumer_->send_request(request{
+            .service_instance_ = service_instance_, .method_ = 0x0421, .message_type_ = vsomeip::message_type_e::MT_REQUEST_NO_RETURN});
+    ASSERT_TRUE(await_connection(consumer_name_, provider_name_));
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+    auto const provider_two_client = provider_two_->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] breaking the consumer -> provider connection";
+    router_to_provider_gate_->block_at(protocol::id_e::PING_ID);
+    ASSERT_TRUE(disconnect(consumer_name_, boost::asio::error::connection_reset, provider_name_, std::nullopt));
+    ASSERT_TRUE(router_to_provider_gate_->wait_for_blocked()) << "the re-request of the consumer did not make the router ping the provider";
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_)))
+            << consumer_->availability_record_;
+
+    // 3.
+    TEST_LOG << "[step] provider_two offers the same service";
+    provider_two_->offer(service_instance_);
+    // commands of one client are handled in order and a request is answered at once, so S2 available = offer of S processed.
+    provider_two_->request_service(service_instance_two_);
+    ASSERT_TRUE(provider_two_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << provider_two_->availability_record_;
+    EXPECT_TRUE(routing_info->equals({})) << "the re-request or the offer disturbed S: " << routing_info->to_string();
+
+    // 4.
+    TEST_LOG << "[step] the provider stops offering the service";
+    provider_->stop_offer(service_instance_);
+
+    // 5.
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client},
+            {protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE, provider_two_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the router did not hand S over to provider_two: " << routing_info->to_string();
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << "the re-requesting consumer did not get S from provider_two: " << consumer_->availability_record_;
+
+    // 6.
+    TEST_LOG << "[step] letting the ping through";
+    router_to_provider_gate_->block(false);
+    ASSERT_TRUE(wait_for_command(provider_name_, routingmanager_name_, protocol::id_e::PONG_ID, socket_role::server,
+                                 common::scaled_timeout(std::chrono::seconds(3))))
+            << "the provider did not answer the ping";
+    // commands of one client are handled in order, so S2 unavailable = pong processed.
+    provider_->stop_offer(service_instance_two_);
+    ASSERT_TRUE(provider_two_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_two_)))
+            << provider_two_->availability_record_;
+    EXPECT_TRUE(routing_info->equals(expected_routing_info)) << "the pong disturbed the handover: " << routing_info->to_string();
 }
 
 }

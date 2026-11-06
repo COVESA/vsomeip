@@ -384,11 +384,12 @@ void routing_manager_impl::stop_offer_service(client_t _client, service_t _servi
             }
         }
 
-        on_stop_offer_service_unlocked(_client, _service, _instance, _major, _minor, true);
+        on_stop_offer_service_unlocked(_client, _service, _instance, _major, _minor);
         VSOMEIP_INFO << "STOP OFFER(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major) << "."
                      << _minor << "] (" << std::boolalpha << true << ")";
 
         stub_->remove_pending_requests(pending_request_removal_type_e::OFFERING_ONLY, _client, _service, _instance);
+        execute_pending_offers_unlocked(stub_->on_stop_offer_service(_client, _service, _instance, _major, _minor));
     } else {
         VSOMEIP_ERROR_P << "Client " << get_client_info(_client) << " tried to stop-offer " << (its_info ? "remote" : "non-existent")
                         << " service [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major) << "." << _minor << "]";
@@ -1192,7 +1193,7 @@ void routing_manager_impl::on_notification(client_t _client, service_t _service,
 }
 
 void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance,
-                                                          major_version_t _major, minor_version_t _minor, bool _call_stub) {
+                                                          major_version_t _major, minor_version_t _minor) {
 
     VSOMEIP_INFO << "ON_STOP_OFFER_SERVICE(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":"
                  << static_cast<int>(_major) << "." << _minor << "]";
@@ -1244,10 +1245,6 @@ void routing_manager_impl::on_stop_offer_service_unlocked(client_t _client, serv
         for (auto e : its_eventgroup_info_set) {
             e->clear_remote_subscriptions();
         }
-    }
-
-    if (_call_stub) {
-        stub_->on_stop_offer_service(_client, _service, _instance, _major, _minor);
     }
 }
 
@@ -1707,7 +1704,9 @@ void routing_manager_impl::del_routing_info_unlocked(service_t _service, instanc
     }
 
     if (_trigger_availability) {
-        stub_->on_stop_offer_service(VSOMEIP_ROUTING_CLIENT, _service, _instance, its_info->get_major(), its_info->get_minor());
+        // VSOMEIP_ROUTING_CLIENT is never part of a pending offer, so nothing is released for execution.
+        std::ignore =
+                stub_->on_stop_offer_service(VSOMEIP_ROUTING_CLIENT, _service, _instance, its_info->get_major(), its_info->get_minor());
     }
 
     // Implicit unsubscribe
@@ -2541,9 +2540,11 @@ void routing_manager_impl::register_client_error_handler(client_t _client, const
 void routing_manager_impl::cleanup_client(client_t _client) {
     VSOMEIP_INFO_P << "self 0x" << hex4(VSOMEIP_ROUTING_CLIENT) << " handles cleanup of client 0x" << hex4(_client);
     std::scoped_lock its_lock{mutex_};
-    const auto its_pending_offers_to_execute = stub_->deregister_client(_client);
+    execute_pending_offers_unlocked(stub_->deregister_client(_client));
+}
 
-    for (const auto& [client, service, instance, major, minor] : its_pending_offers_to_execute) {
+void routing_manager_impl::execute_pending_offers_unlocked(pending_offers_to_execute_t const& _offers) {
+    for (auto const& [client, service, instance, major, minor] : _offers) {
         offer_service_unlocked(client, service, instance, major, minor);
     }
 }
@@ -3299,7 +3300,8 @@ void routing_manager_impl::service_endpoint_disconnected(service_t _service, ins
         return;
     }
 
-    stub_->on_stop_offer_service(VSOMEIP_ROUTING_CLIENT, _service, _instance, _major, _minor);
+    // VSOMEIP_ROUTING_CLIENT is never part of a pending offer, so nothing is released for execution.
+    std::ignore = stub_->on_stop_offer_service(VSOMEIP_ROUTING_CLIENT, _service, _instance, _major, _minor);
 
     {
         std::scoped_lock its_lock{remote_subscription_state_mutex_};

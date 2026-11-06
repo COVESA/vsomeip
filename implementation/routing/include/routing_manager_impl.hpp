@@ -122,7 +122,7 @@ public:
     void remove_local(client_t _client);
 
     void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                        minor_version_t _minor, bool _call_stub);
+                                        minor_version_t _minor);
 
     void on_ack_outbound_subscribe_with_multicast(service_t _service, instance_t _instance, major_version_t _major,
                                                   const boost::asio::ip::address& _sender, const boost::asio::ip::address& _address,
@@ -223,6 +223,9 @@ private:
                                const port_range_t& _range, bool _reliable) const;
 
     bool offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
+    // Executes the offers the stub released from its pending offers. Expects mutex_ to be held and offerings_mutex_ released:
+    // offer_service_unlocked() locks the latter again.
+    void execute_pending_offers_unlocked(pending_offers_to_execute_t const& _offers);
 
 public:
     client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;

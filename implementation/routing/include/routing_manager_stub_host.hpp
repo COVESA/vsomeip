@@ -69,7 +69,7 @@ public:
                                  length_t _size, bool _notify_one = false) = 0;
 
     virtual void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                                minor_version_t _minor, bool _call_stub) = 0;
+                                                minor_version_t _minor) = 0;
 
     /// @brief Remove local client
     ///

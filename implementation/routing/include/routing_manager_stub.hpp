@@ -65,7 +65,10 @@ public:
     // concurrent disconnect. Returns false (no offer) if the endpoint is no longer established or already present.
     bool offer_service_if_established(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                       minor_version_t _minor, const std::shared_ptr<boardnet_endpoint>& _endpoint);
-    void on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
+    // Removes the client's offer and resolves the pending offer of the service: dropped if the client is its challenger, returned
+    // for execution if the client is the pinged provider.
+    [[nodiscard]] pending_offers_to_execute_t on_stop_offer_service(client_t _client, service_t _service, instance_t _instance,
+                                                                    major_version_t _major, minor_version_t _minor);
 
     void send_subscribe_ack(client_t _client, service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup,
                             event_t _event);
@@ -77,8 +80,7 @@ public:
                                             minor_version_t _minor) const;
     void handle_requests(const client_t _client, const std::set<protocol::service>& _requests) const;
 
-    using pending_offers_to_execute_t = std::forward_list<std::tuple<client_t, service_t, instance_t, major_version_t, minor_version_t>>;
-    pending_offers_to_execute_t deregister_client(client_t _client);
+    [[nodiscard]] pending_offers_to_execute_t deregister_client(client_t _client);
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
