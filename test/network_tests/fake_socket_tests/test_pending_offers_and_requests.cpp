@@ -911,4 +911,50 @@ TEST_F(test_pending_offers_and_requests, pending_rerequest_and_pending_offer_res
     EXPECT_TRUE(routing_info->equals(expected_routing_info)) << "the pong disturbed the handover: " << routing_info->to_string();
 }
 
+TEST_F(test_pending_offers_and_requests, stop_offer_of_a_non_provider_leaves_the_service_untouched) {
+    /**
+     * A stop offer of a non-provider must not tear S down: only the provider's own stop offer does.
+     *
+     * 0. provider offers S 1.0, consumer sees S and requests S2
+     * 1. provider_two offers S 1.5: rejected at once
+     * 2. provider_two stops offering S 1.5
+     * 3. the provider stops offering S
+     * 4. verify the consumer gets RIE_DELETE (provider) and sees S unavailable
+     **/
+    service_instance service_instance_minor_5{service_instance_};
+    service_instance_minor_5.minor_ = 5;
+
+    start_apps();
+
+    // 0.
+    consumer_->request_service(service_instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_)))
+            << consumer_->availability_record_;
+    consumer_->request_service(service_instance_two_);
+    auto const routing_info = record_routing_info(consumer_name_, service_instance_);
+    auto const provider_client = provider_->get_client_id();
+
+    // 1. + 2.
+    TEST_LOG << "[step] provider_two offers and stops offering the same service with a different minor";
+    provider_two_->offer(service_instance_minor_5);
+    provider_two_->stop_offer(service_instance_minor_5);
+    // commands of one client are handled in order, so S2 available = stop offer of S processed.
+    provider_two_->offer(service_instance_two_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::available(service_instance_two_)))
+            << consumer_->availability_record_;
+    EXPECT_TRUE(routing_info->equals({})) << "provider_two disturbed S: " << routing_info->to_string();
+
+    // 3.
+    TEST_LOG << "[step] the provider stops offering the service";
+    provider_->stop_offer(service_instance_);
+
+    // 4.
+    std::vector<routing_info_change> const expected_routing_info{
+            {protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE, provider_client}};
+    ASSERT_TRUE(routing_info->wait_for([&](auto const& _record) { return _record == expected_routing_info; }))
+            << "the stop offer of provider_two tore down the service of the provider: " << routing_info->to_string();
+    EXPECT_TRUE(consumer_->availability_record_.wait_for_last(service_availability::unavailable(service_instance_)))
+            << consumer_->availability_record_;
+}
+
 }

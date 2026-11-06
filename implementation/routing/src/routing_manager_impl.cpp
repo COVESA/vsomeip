@@ -376,6 +376,13 @@ void routing_manager_impl::stop_offer_service(client_t _client, service_t _servi
 
     std::shared_ptr<serviceinfo> its_info = find_service(_service, _instance, _major);
     if (its_info && its_info->is_local()) {
+        if (auto const its_provider = find_local_provider(_service, _instance, _major); its_provider != _client) {
+            // Not the provider: nothing to tear down and nothing to release, the stub only drops the client's pending offer, if any.
+            VSOMEIP_WARNING << "STOP OFFER(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major)
+                            << "." << _minor << "] ignored, the service is offered by application: " << hex4(its_provider);
+            std::ignore = stub_->on_stop_offer_service(_client, _service, _instance, _major, _minor);
+            return;
+        }
         {
             std::scoped_lock its_lock_pending_sd_offers(pending_sd_offers_mutex_);
             versioned_service_instance_t key{_service, _instance, _major};
