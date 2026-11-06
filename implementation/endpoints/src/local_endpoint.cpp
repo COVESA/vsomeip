@@ -666,8 +666,10 @@ void local_endpoint::start_flushing() {
         return;
     }
     if (is_value(state_).any_of(state_e::FAILED, state_e::STOPPED)) {
+        VSOMEIP_INFO_P << "Ignoring flush request, " << status_unlock();
         return;
     }
+    VSOMEIP_INFO_P << (is_flushing_ ? "Already flushing, " : "Start flushing, ") << status_unlock();
     is_flushing_ = true;
     if (state_ == state_e::INIT && cleanup_handler_) {
         // we are currently waiting for another connection attempt
