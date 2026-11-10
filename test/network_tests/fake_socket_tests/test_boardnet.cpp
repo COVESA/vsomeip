@@ -3404,6 +3404,68 @@ struct test_boardnet : public base_fake_socket_fixture {
     boost::asio::ip::udp::endpoint const multicast_ep_{boost::asio::ip::make_address("224.224.224.0"), 30490};
 };
 
+TEST_F(test_boardnet, start_as_suspended_no_offers) {
+    /// verify that while starting-as-suspended, no offers are sent out
+
+    provider_ecu_.config().with_initial_state_suspended();
+    start_apps();
+    consumer_->request_service(interface_.instance_);
+
+    auto const available = service_availability::available(interface_.instance_);
+    auto const observation_time = common::scaled_timeout(std::chrono::milliseconds(100));
+
+    provider_->offer(interface_.instance_);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time)) << "Service became available while suspended";
+
+    provider_->stop_offer(interface_.instance_);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time))
+            << "Service became available after stop-offer while suspended";
+
+    // Resuming must not resurrect the offer that was stopped during suspension.
+    provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time))
+            << "Stopped service became available on resume";
+
+    provider_->offer(interface_.instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(available));
+}
+
+TEST_F(test_boardnet, start_as_suspended_no_traffic) {
+    /// verify that while starting-as-suspended, no SD traffic goes out
+
+    provider_ecu_.config().with_initial_state_suspended();
+    auto gate = someip_gate::create();
+    ASSERT_TRUE(set_udp_data_pipe({provider_ecu_.sd_endpoint(), provider_ecu_.router_name_}, udp_party::any(), gate->get_data_pipe()));
+    gate->block_at(someip_gate::sd_predicate{[](std::shared_ptr<sd::message_impl> const& msg) {
+        for (auto const& e : msg->get_entries()) {
+            TEST_LOG << "SD entry: type=" << static_cast<int>(e->get_type()) << ", service=0x" << std::hex << e->get_service()
+                     << ", instance=0x" << e->get_instance() << ", major=" << static_cast<unsigned>(e->get_major_version());
+        }
+        return !msg->get_entries().empty();
+    }});
+
+    start_apps();
+    consumer_->request_service(interface_.instance_);
+
+    auto const available = service_availability::available(interface_.instance_);
+    auto const observation_time = common::scaled_timeout(std::chrono::milliseconds(100));
+
+    provider_->offer(interface_.instance_);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent while suspended";
+
+    provider_->stop_offer(interface_.instance_);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent after stop-offer while suspended";
+
+    // Resuming must not resurrect the offer that was stopped during suspension.
+    provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent for the stopped service on resume";
+
+    provider_->offer(interface_.instance_);
+    ASSERT_TRUE(gate->wait_for_blocked()) << "No SD traffic was sent after re-offering on resume";
+    gate->block(false);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(available));
+}
+
 TEST_F(test_boardnet, regression_test_to_avoid_udp_client_restart_loops) {
     // This test checks for a regression where vsomeip would be stuck in an availability loop when
     // an UDP endpoint would receive a connection refused error.
