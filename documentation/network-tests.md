@@ -135,7 +135,7 @@ Locate the CMakePresets.json file and adapt "execution" entry inside the preset 
     "timeout": 150,
     "repeat": {
         "count": 5,
-        "mode": "until-fail",
+        "mode": "until-fail"
     }
 }
 ```

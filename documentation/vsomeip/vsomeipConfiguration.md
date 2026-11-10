@@ -2,6 +2,9 @@
 
 <`TBD`> tags means it still needs to be checked/done.
 
+Note that keys must be unique within a JSON object of a configuration file. If an object contains a key more than once,
+only its first value is used.
+
 ## Index
 
 - [vSomeIP Configurations](#vsomeip-configurations)
@@ -252,8 +255,12 @@ The following example assumes that different machines (i.e., with different IP a
         "plugins" :
         [
             {
-                "application_plugin" : "vsomeip-hello-plugin",
-                "application_plugin" : "vsomeip-world-plugin",
+                "name" : "vsomeip-hello-plugin",
+                "type" : "application_plugin"
+            },
+            {
+                "name" : "vsomeip-world-plugin",
+                "type" : "application_plugin"
             }
         ]
     },
@@ -265,7 +272,7 @@ The following example assumes that different machines (i.e., with different IP a
         "name": "other-client",
         "max_dispatchers": "0",
         "max_dispatch_time": "500"
-    },
+    }
 ],
 ```
 
@@ -1385,7 +1392,7 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
         "unreliable_remote_ports" : { "first" : "30501", "last" : "30599" },
         "reliable_client_ports"   : { "first" : "30898", "last" : "30998" },
         "unreliable_client_ports" : { "first" : "30898", "last" : "30998" }
-    },
+    }
 ],
 ```
 

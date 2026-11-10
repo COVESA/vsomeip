@@ -314,6 +314,12 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
     EXPECT_TRUE(check<size_t>(request_time, _expected_application_request_debounce_time, "REQUEST DEBOUNCE TIME"));
 
     EXPECT_EQ(0x5533, its_configuration->get_id("other_application"));
+    EXPECT_EQ(0x5534, its_configuration->get_id("another_application"));
+
+    // Out-of-range application settings are clamped
+    EXPECT_EQ(1u, its_configuration->get_io_thread_count("other_application"));
+    EXPECT_EQ(255u, its_configuration->get_io_thread_count("another_application"));
+    EXPECT_EQ(10000u, its_configuration->get_request_debounce_time("other_application"));
 
     std::map<vsomeip::plugin_type_e, std::set<std::string>> its_plugins = its_configuration->get_plugins(EXPECTED_ROUTING_MANAGER_HOST);
     EXPECT_EQ(1u, its_plugins.size());

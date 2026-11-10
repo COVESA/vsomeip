@@ -115,8 +115,12 @@
             "name" : "other_application",
             "id" : "0x5533",
             "threads" : "0",
-            "threads" : "256",
             "request_debounce_time" : "10001"
+        },
+        {
+            "name" : "another_application",
+            "id" : "0x5534",
+            "threads" : "256"
         }
     ],
     "suppress_missing_event_logs" :

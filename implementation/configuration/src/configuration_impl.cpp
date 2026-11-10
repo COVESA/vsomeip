@@ -6,6 +6,7 @@
 #include <cctype>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -451,13 +452,42 @@ void configuration_impl::read_data(const std::set<std::string, std::less<>>& _in
     }
 }
 
+namespace {
+
+// Keys of a JSON object must be unique, however some legacy configs used them.
+// This worked because boost::property_tree keeps all values of a duplicate key, but most other JSON parsers
+// silently keep only one of them. Only keep the first value, and log an error so such configs get fixed.
+void remove_duplicate_keys(boost::property_tree::ptree& _tree, const std::string& _input, const std::string& _parent, bool _log_errors) {
+    // The ordered index sorts the members by key, which makes duplicates adjacent, in document order
+    for (auto i = _tree.ordered_begin(); i != _tree.not_found();) {
+        auto j = std::next(i);
+        // Array elements have empty keys
+        if (!i->first.empty() && j != _tree.not_found() && j->first == i->first) {
+            if (_log_errors) {
+                VSOMEIP_ERROR_P << "Configuration file '" << _input << "' has duplicate key \"" << i->first << "\""
+                                << (_parent.empty() ? "" : " in \"" + _parent + "\"") << ". Ignoring all but the first value.";
+            }
+            do {
+                _tree.erase(_tree.to_iterator(j++));
+            } while (j != _tree.not_found() && j->first == i->first);
+        }
+        i = j;
+    }
+    for (auto& [key, child] : _tree) {
+        remove_duplicate_keys(child, _input, key.empty() ? _parent : key, _log_errors);
+    }
+}
+
+} // namespace
+
 void configuration_impl::load_policy_data(const std::string& _input, std::vector<configuration_element>& _elements,
                                           std::set<std::string, std::less<>>& _failed, bool _mandatory_only, bool _log_errors) const {
     if (is_mandatory(_input) == _mandatory_only) {
-        boost::property_tree::ptree its_tree;
+        boost::property_tree::ptree tree;
         try {
-            boost::property_tree::json_parser::read_json(_input, its_tree);
-            _elements.push_back({_input, std::move(its_tree)});
+            boost::property_tree::json_parser::read_json(_input, tree);
+            remove_duplicate_keys(tree, _input, "", _log_errors);
+            _elements.push_back({_input, std::move(tree)});
         } catch (boost::property_tree::json_parser_error& ex) {
             if (_log_errors) {
                 VSOMEIP_ERROR_P << "Could not parse JSON file '" << _input << "', ex: " << ex.what();

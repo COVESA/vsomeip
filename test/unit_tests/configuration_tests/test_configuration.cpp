@@ -462,6 +462,24 @@ TEST_F(test_configuration_impl, application_ids_are_kept_without_diagnosis) {
     EXPECT_EQ(its_config->get_id("guest"), 0x9C19);
 }
 
+// Keys must be unique within a JSON object: of a duplicate key, only the first value is used.
+TEST_F(test_configuration_impl, duplicate_keys_use_first_value) {
+    scratch_config_dir dir;
+    dir.write("vsomeip_std.json", R"({
+        "routing": { "host": { "name": "routingmanager" } },
+        "applications": [ {
+            "name": "routingmanager",
+            "plugins": [ { "application_plugin": "first-plugin", "application_plugin": "second-plugin" } ]
+        } ]
+    })");
+
+    auto config = load(dir, "routingmanager");
+
+    const auto libraries = config->get_plugins("routingmanager")[vsomeip_v3::plugin_type_e::APPLICATION_PLUGIN];
+    ASSERT_EQ(libraries.size(), 1u);
+    EXPECT_NE(libraries.begin()->find("first-plugin"), std::string::npos);
+}
+
 // The shared configuration is loaded once per process, but if a plain
 // application primes it first (mandatory only) and the routing manager takes
 // over the same object later, load_optional() reads the optional files then -
