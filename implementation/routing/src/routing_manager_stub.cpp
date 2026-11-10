@@ -23,7 +23,6 @@
 #include "../include/routing_manager_stub.hpp"
 #include "../include/routing_manager_stub_host.hpp"
 #include "../../configuration/include/configuration.hpp"
-#include "../../endpoints/include/endpoint_manager_impl.hpp"
 #include "../../endpoints/include/boardnet_endpoint.hpp"
 #include "../../endpoints/include/local_endpoint.hpp"
 #include "../../endpoints/include/local_server.hpp"
@@ -45,6 +44,10 @@ routing_manager_stub::routing_manager_stub(routing_manager_stub_host* _host, con
     routing_mode_(configuration_->is_local_routing()           ? routing_mode_e::UDS_ONLY
                           : configuration_->is_uds_preferred() ? routing_mode_e::UDS_AND_TCP
                                                                : routing_mode_e::TCP_ONLY),
+    routing_endpoint_manager_(_host->get_io(), _configuration,
+                              [_host](client_t _client, std::shared_ptr<local_endpoint> const& _ep) {
+                                  _ep->register_cleanup_handler([_host, _client](bool) { _host->cleanup_client(_client); });
+                              }),
     pinged_clients_timer_(io_), pending_security_update_id_(0) { }
 
 routing_manager_stub::~routing_manager_stub() { }
@@ -74,12 +77,10 @@ void routing_manager_stub::start() {
             root->set_id(VSOMEIP_ROUTING_CLIENT);
             root->start([weak_self = weak_from_this(), token = lc_token_.load()](auto ep) {
                 if (auto const self = weak_self.lock(); self) {
-                    if (auto epm = self->host_->get_endpoint_manager(); epm) {
-                        if (self->lc_token_ == token) {
-                            epm->add_local_routing_endpoint(ep);
-                        } else {
-                            ep->stop(true);
-                        }
+                    if (self->lc_token_ == token) {
+                        self->add_local_routing_endpoint(ep);
+                    } else {
+                        ep->stop(true);
                     }
                 }
             });
@@ -95,7 +96,7 @@ void routing_manager_stub::start() {
     start_root(tcp_root_);
 }
 
-void routing_manager_stub::stop() {
+async::hook routing_manager_stub::stop() {
     auto stop_local_server = [](auto& local_server) {
         if (local_server) {
             local_server->stop();
@@ -108,6 +109,16 @@ void routing_manager_stub::stop() {
         stop_local_server(uds_root_);
         stop_local_server(tcp_root_);
     }
+
+    auto when_flushed = flush_routing_endpoints();
+    // When the flush does not finish within 500ms, request the cleanup of the routing endpoints
+    return when_flushed.when_not_within(std::chrono::milliseconds(500), [weak_self = weak_from_this()] {
+        VSOMEIP_WARNING << "rms::stop: Routing endpoints were not flushed within time. Requesting their cleanup";
+        if (auto self = weak_self.lock(); self) {
+            std::scoped_lock const lock{self->routing_endpoint_mtx_};
+            self->routing_endpoint_manager_.request_cleanup_of_all();
+        }
+    });
 }
 
 connection_control_response_e routing_manager_stub::change_connection_control(connection_control_request_e _control,
@@ -135,8 +146,11 @@ connection_control_response_e routing_manager_stub::change_connection_control(co
 
     // Due to the single lock in the local_server it is guaranteed that after
     // returning from the next line, no endpoint is in a transient state into
-    // the endpoint_manager_impl
-    host_->get_endpoint_manager()->drop_from(_guest_address);
+    // the routing endpoint manager
+    {
+        std::scoped_lock const its_endpoint_lock{routing_endpoint_mtx_};
+        routing_endpoint_manager_.drop_from(_guest_address);
+    }
     return connection_control_response_e::CCR_OK;
 }
 
@@ -793,14 +807,13 @@ void routing_manager_stub::remove_client_connections(client_t client_id) {
 }
 
 void routing_manager_stub::init_routing_endpoint() {
-    auto ep_mgr = host_->get_endpoint_manager();
     bool is_successful{true};
 
     auto create_root = [&](auto& _root, transport_protocol_e _protocol) {
         if (_root) {
             return; // already initialised, skip
         }
-        if (!ep_mgr->create_routing_root(_root, _protocol, is_socket_activated_, shared_from_this(), env_)) {
+        if (!routing_endpoint_manager_.create_routing_root(_root, _protocol, is_socket_activated_, shared_from_this(), env_)) {
             is_successful = false;
         }
     };
@@ -939,7 +952,7 @@ void routing_manager_stub::inform_requesters(client_t _hoster, service_t _servic
     bool has_guest_address{false};
     std::optional<vsomeip_sec_client_t> its_sec_client;
     if (_type == protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE) {
-        has_guest_address = host_->get_endpoint_manager()->get_guest(_hoster, its_address, its_port);
+        has_guest_address = get_guest(_hoster, its_address, its_port);
         its_sec_client = find_sec_client(_hoster);
     }
 
@@ -1101,7 +1114,7 @@ void routing_manager_stub::on_ping_timer_expired(boost::system::error_code const
             if ((now - _entry.second) >= std::chrono::milliseconds(VSOMEIP_DEFAULT_PING_TIMEOUT)) {
                 // Trigger the error under the offerings_mutex_, to ensure that a concurrent clean-up of the client is not racing with this
                 // timer.
-                if (auto ep = host_->get_endpoint_manager()->find_routing_endpoint(_entry.first); ep) {
+                if (auto ep = find_local_routing_endpoint(_entry.first); ep) {
                     VSOMEIP_WARNING << VSOMEIP_LOG_PREFIX << "::on_ping_timer_expired: Triggering a client error"
                                     << "for: " << hex4(_entry.first);
                     ep->request_cleanup(true);
@@ -1210,7 +1223,7 @@ void routing_manager_stub::handle_requests(const client_t _client, const std::se
                     }
                     boost::asio::ip::address its_address;
                     port_t its_port{0};
-                    bool const has_guest_address = host_->get_endpoint_manager()->get_guest(e.client, its_address, its_port);
+                    bool const has_guest_address = get_guest(e.client, its_address, its_port);
                     auto const its_sec_client = find_sec_client(e.client);
                     protocol::routing_info_entry_data its_entry;
                     its_entry.type_ = protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE;
@@ -1326,11 +1339,9 @@ bool routing_manager_stub::add_requester_policies(uid_t _uid, gid_t _gid, const 
     // Check whether clients with uid/gid are already connected.
     // If yes, update their policy
     std::unordered_set<client_t> its_clients;
-    if (auto epm = host_->get_endpoint_manager(); epm) {
-        for (auto const& [its_client, its_sec_client] : epm->get_connected_clients()) {
-            if (its_sec_client.port == VSOMEIP_SEC_PORT_UNUSED && its_sec_client.user == _uid && its_sec_client.group == _gid) {
-                its_clients.insert(its_client);
-            }
+    for (auto const& [its_client, its_sec_client] : get_connected_clients()) {
+        if (its_sec_client.port == VSOMEIP_SEC_PORT_UNUSED && its_sec_client.user == _uid && its_sec_client.group == _gid) {
+            its_clients.insert(its_client);
         }
     }
     if (!its_clients.empty()) {
@@ -1488,10 +1499,8 @@ bool routing_manager_stub::update_security_policy_configuration(uid_t _uid, gid_
 
     // determine currently connected clients
     std::unordered_set<client_t> its_clients_to_inform;
-    if (auto its_epm = host_->get_endpoint_manager(); its_epm) {
-        for (auto const& [its_client, _] : its_epm->get_connected_clients()) {
-            its_clients_to_inform.insert(its_client);
-        }
+    for (auto const& [its_client, _] : get_connected_clients()) {
+        its_clients_to_inform.insert(its_client);
     }
 
     // add handler
@@ -1546,10 +1555,8 @@ bool routing_manager_stub::remove_security_policy_configuration(uid_t _uid, gid_
 
             // determine currently connected clients
             std::unordered_set<client_t> its_clients_to_inform;
-            if (auto its_epm = host_->get_endpoint_manager(); its_epm) {
-                for (auto const& [its_client, _] : its_epm->get_connected_clients()) {
-                    its_clients_to_inform.insert(its_client);
-                }
+            for (auto const& [its_client, _] : get_connected_clients()) {
+                its_clients_to_inform.insert(its_client);
             }
 
             if (!its_clients_to_inform.empty()) {
@@ -1669,10 +1676,61 @@ void routing_manager_stub::on_security_update_response(pending_security_update_i
 }
 
 std::shared_ptr<local_endpoint> routing_manager_stub::find_local_routing_endpoint(client_t _client) const {
-    if (auto epm = host_->get_endpoint_manager(); epm) {
-        return epm->find_routing_endpoint(_client);
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.find(_client);
+}
+
+void routing_manager_stub::add_local_routing_endpoint(std::shared_ptr<local_endpoint> _ep) {
+    auto const client = _ep->connected_client();
+    bool installed;
+    {
+        std::scoped_lock const its_endpoint_lock{routing_endpoint_mtx_};
+        installed = routing_endpoint_manager_.add(client, _ep);
     }
-    return nullptr;
+
+    // If _ep was only queued as pending (an old endpoint for this client is still being cleaned
+    // up), it is not yet the live routing endpoint: on_register_application must not run against
+    // it now. It is called once the pending endpoint is actually promoted, see
+    // remove_routing_endpoint.
+    if (installed) {
+        // _ep->peer_endpoint().port() - 1 because we need to pass the server port
+        on_register_application(client, _ep->peer_endpoint().address(), _ep->peer_endpoint().port() - 1);
+    }
+}
+
+void routing_manager_stub::remove_routing_endpoint(client_t _client) {
+    VSOMEIP_INFO_P << "client 0x" << hex4(_client);
+    std::shared_ptr<local_endpoint> promoted;
+    {
+        std::scoped_lock its_lock{routing_endpoint_mtx_};
+        promoted = routing_endpoint_manager_.remove(_client);
+    }
+
+    // on_register_application must run for the now-installed endpoint, mirroring add_local_routing_endpoint. Must happen outside the
+    // lock: it re-enters via find_local_routing_endpoint, which re-acquires routing_endpoint_mtx_.
+    if (promoted) {
+        on_register_application(_client, promoted->peer_endpoint().address(), promoted->peer_endpoint().port() - 1);
+    }
+}
+
+std::unordered_map<client_t, vsomeip_sec_client_t> routing_manager_stub::get_connected_clients() const {
+    std::scoped_lock its_lock(routing_endpoint_mtx_);
+    return routing_endpoint_manager_.get_connected_clients();
+}
+
+async::hook routing_manager_stub::flush_routing_endpoints() {
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.flush();
+}
+
+bool routing_manager_stub::get_guest(client_t _client, boost::asio::ip::address& _address, port_t& _port) const {
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.get_guest(_client, _address, _port);
+}
+
+void routing_manager_stub::print_status() const {
+    std::scoped_lock const its_lock{routing_endpoint_mtx_};
+    routing_endpoint_manager_.print_status();
 }
 
 std::optional<vsomeip_sec_client_t> routing_manager_stub::find_sec_client(client_t _client) const {

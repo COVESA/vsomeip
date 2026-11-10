@@ -20,7 +20,6 @@ class policy_manager_impl;
 class security;
 
 struct debounce_filter_impl_t;
-class endpoint_manager_impl;
 class local_endpoint;
 
 class routing_manager_stub_host {
@@ -78,7 +77,8 @@ public:
 
     virtual boost::asio::io_context& get_io() = 0;
 
-    virtual std::shared_ptr<endpoint_manager_impl> get_endpoint_manager() const = 0;
+    /// @brief Registers the handler that cleans up _client once its routing endpoint is gone.
+    virtual void cleanup_client(client_t _client) = 0;
 
     virtual bool is_subscribe_to_any_event_allowed(const vsomeip_sec_client_t* _sec_client, client_t _client, service_t _service,
                                                    instance_t _instance, major_version_t _major, eventgroup_t _eventgroup) = 0;

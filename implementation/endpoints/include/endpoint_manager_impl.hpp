@@ -21,8 +21,6 @@
 namespace vsomeip_v3 {
 
 class routing_manager_impl;
-class local_server;
-class local_acceptor;
 class boardnet_endpoint;
 
 class endpoint_manager_impl : public boardnet_endpoint_host, public std::enable_shared_from_this<endpoint_manager_impl> {
@@ -96,9 +94,6 @@ public:
 
     void print_status() const;
 
-    bool create_routing_root(std::shared_ptr<local_server>& _root, const transport_protocol_e& _type, bool& _is_socket_activated,
-                             const std::shared_ptr<routing_host>& _host, const std::string& _env);
-
     [[nodiscard]] bool is_service_known(service_t _service) const;
     instance_t find_instance(service_t _service, major_version_t _major, boardnet_endpoint* const _endpoint) const;
     instance_t find_instance_multicast(service_t _service, const boost::asio::ip::address& _sender) const;
@@ -120,34 +115,13 @@ public:
     void log_client_states() const;
     void log_server_states() const;
 
-    std::unordered_map<client_t, vsomeip_sec_client_t> get_connected_clients() const;
     void suspend();
     void resume();
     void start();
-    /// The routing endpoints are torn down through their own cleanup handlers, so the teardown is
-    /// not done when this returns: the returned hook completes once it is.
-    /// Flushes every routing endpoint and completes once no routing endpoint remains.
-    /// A flush that overruns is escalated to a cleanup request.
-    async::hook stop();
-
-    std::shared_ptr<local_endpoint> find_routing_endpoint(client_t _client) const;
-    void remove_routing_endpoint(client_t _client);
-
-    /**
-     * drops all routing_endpoints having a peer address equal to @param _address
-     **/
-    void drop_from(const boost::asio::ip::address& _address);
-
-    bool get_guest(client_t _client, boost::asio::ip::address& _address, port_t& _port) const;
-
-    void add_local_routing_endpoint(std::shared_ptr<local_endpoint> _ep);
+    /// Stops the boardnet endpoints.
+    void stop();
 
 private:
-    /// Arms on_routing_endpoints_cleaned_ and drops the pending connections
-    async::hook flush_routing_endpoints();
-    /// Continuation of stop(), once every routing endpoint has been torn down.
-    void finish_stop();
-
     std::shared_ptr<boardnet_endpoint> find_remote_client(service_t _service, instance_t _instance, major_version_t _major, bool _reliable);
     void clear_remote_service_info_unlocked(service_t _service, instance_t _instance, major_version_t _major, bool _reliable);
     /// A client endpoint taken out of the bookkeeping, to be stopped once endpoint_mutex_ is released.
@@ -171,30 +145,13 @@ private:
     std::shared_ptr<boardnet_endpoint> create_client_endpoint(const boost::asio::ip::address& _address, uint16_t _local_port,
                                                               uint16_t _remote_port, bool _reliable);
 
-    // routing root creation helpers
-    bool create_local_uds_acceptor(std::shared_ptr<local_acceptor>& _uds_acceptor, const std::string& _endpoint_path,
-                                   bool& _is_socket_activated);
-    // TCP substitute for UDS on platforms that lack UDS support (non-Linux/QNX).
-    bool create_fallback_tcp_acceptor(std::shared_ptr<local_acceptor>& _tcp_acceptor) const;
-    // TCP routing root acceptor bound to the configured host address+port; used by guests.
-    bool create_local_tcp_acceptor(std::shared_ptr<local_acceptor>& _tcp_acceptor) const;
-    void setup_root_server(std::shared_ptr<local_server>& _root, std::shared_ptr<local_acceptor> _acceptor,
-                           const std::shared_ptr<routing_host>& _host, const std::string& _env);
-
     bool is_used_endpoint(boardnet_endpoint* const _endpoint) const;
     bool is_sd_endpoint(uint16_t _port, bool _reliable) const;
-
-    /// @return true if _ep was installed as the live routing endpoint for _client, false if it was
-    /// only queued as pending because an existing endpoint for _client is still being cleaned up.
-    bool add_local_routing_endpoint_unlocked(client_t _client, const std::shared_ptr<local_endpoint>& _ep);
 
 private:
     boost::asio::io_context& io_;
     std::shared_ptr<configuration> configuration_;
     routing_manager_impl* const router_;
-
-    bool const is_local_routing_;
-    bool const is_uds_preferred_;
 
     mutable std::recursive_mutex endpoint_mutex_;
     // Client endpoints for remote services -- keyed including major version: two majors of the
@@ -232,13 +189,6 @@ private:
     };
     versioned_service_instance_map<multicast_info_t> multicast_info_;
     auxiliary_context auxiliary_context_;
-
-    mutable std::mutex routing_endpoint_mtx_;
-    std::unordered_map<client_t, std::shared_ptr<local_endpoint>> routing_endpoints_;
-    std::unordered_map<client_t, std::shared_ptr<local_endpoint>> pending_routing_endpoints_;
-    // armed by flush_routing_endpoints(), fired by remove_routing_endpoint() once the last routing
-    // endpoint is gone
-    async::trigger on_routing_endpoints_cleaned_;
 };
 
 } // namespace vsomeip_v3

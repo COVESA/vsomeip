@@ -170,7 +170,6 @@ public:
 
     std::chrono::steady_clock::time_point expire_subscriptions(bool _force);
 
-    void register_client_error_handler(client_t _client, const std::shared_ptr<local_endpoint>& _endpoint);
     void cleanup_client(client_t _client);
     std::shared_ptr<endpoint_manager_impl> get_endpoint_manager() const;
 
@@ -229,8 +228,6 @@ private:
 
 public:
     client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;
-
-    void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
 
     bool update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                               const std::shared_ptr<payload>& _payload, const security_update_handler_t& _handler);

@@ -27,6 +27,7 @@
 #include "types.hpp"
 #include "../include/routing_host.hpp"
 #include "local_offering_table.hpp"
+#include "../../endpoints/include/routing_endpoint_manager.hpp"
 #include "../../protocol/include/protocol.hpp"
 #include "../../protocol/include/command_types.hpp"
 
@@ -48,7 +49,11 @@ public:
 
     void init();
     void start();
-    void stop();
+    /// Stops the routing roots and flushes the routing endpoints.
+    /// The routing endpoints are torn down through their own cleanup handlers, so the teardown is
+    /// not done when this returns: the returned hook completes once no routing endpoint remains.
+    /// A flush that overruns is escalated to a cleanup request.
+    async::hook stop();
 
     connection_control_response_e change_connection_control(connection_control_request_e _control,
                                                             const boost::asio::ip::address& _guest_address);
@@ -83,6 +88,11 @@ public:
     [[nodiscard]] pending_offers_to_execute_t deregister_client(client_t _client);
 
     void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
+
+    std::shared_ptr<local_endpoint> find_local_routing_endpoint(client_t _client) const;
+    void remove_routing_endpoint(client_t _client);
+    bool get_guest(client_t _client, boost::asio::ip::address& _address, port_t& _port) const;
+    void print_status() const;
 
     bool update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                               const std::shared_ptr<payload>& _payload, const security_update_handler_t& _handler);
@@ -183,7 +193,9 @@ private:
     void add_pending_security_update_handler(pending_security_update_id_t _id, const security_update_handler_t& _handler);
     void add_pending_security_update_timer(pending_security_update_id_t _id);
 
-    std::shared_ptr<local_endpoint> find_local_routing_endpoint(client_t _client) const;
+    void add_local_routing_endpoint(std::shared_ptr<local_endpoint> _ep);
+    std::unordered_map<client_t, vsomeip_sec_client_t> get_connected_clients() const;
+    async::hook flush_routing_endpoints();
 
     /// @brief Returns the security credentials of @p _client, taken from its routing connection.
     ///
@@ -227,6 +239,10 @@ private:
 
     bool is_socket_activated_;
     routing_mode_e const routing_mode_;
+
+    // Leaf lock guarding routing_endpoint_manager_: taken under offerings_mutex_, never held while calling into host_.
+    mutable std::mutex routing_endpoint_mtx_;
+    routing_endpoint_manager routing_endpoint_manager_;
 
     boost::asio::steady_timer pinged_clients_timer_;
     // Clients currently being pinged (i.e. waiting for a pong).

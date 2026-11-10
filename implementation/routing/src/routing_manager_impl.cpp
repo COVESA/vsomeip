@@ -147,7 +147,7 @@ std::string const& routing_manager_impl::get_name() const {
 std::string routing_manager_impl::get_client_info(client_t _client) const {
     std::stringstream its_info;
     its_info << "[" << hex4(_client) << ", '" << utility::get_client_name(configuration_, _client) << "'";
-    if (auto its_endpoint = ep_mgr_impl_->find_routing_endpoint(_client); its_endpoint) {
+    if (auto its_endpoint = stub_->find_local_routing_endpoint(_client); its_endpoint) {
         if (auto const its_sec_client = its_endpoint->get_sec_client(); its_sec_client.port == VSOMEIP_SEC_PORT_UNUSED) {
             its_info << ", uid " << its_sec_client.user;
         } else {
@@ -160,12 +160,6 @@ std::string routing_manager_impl::get_client_info(client_t _client) const {
 
 client_t routing_manager_impl::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const {
     return stub_->find_local_provider(_service, _instance, _major);
-}
-
-void routing_manager_impl::on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port) {
-    if (stub_) {
-        stub_->on_register_application(_client, _address, _port);
-    }
 }
 
 void routing_manager_impl::lazy_load([[maybe_unused]] std::string_view _client_host) {
@@ -293,10 +287,10 @@ async::hook routing_manager_impl::stop() {
         discovery_->stop();
     }
 
-    stub_->stop();
-
-    return ep_mgr_impl_->stop().then([weak_self = weak_from_this()] {
+    // The routing endpoints are flushed before the boardnet endpoints are stopped.
+    return stub_->stop().then([weak_self = weak_from_this()] {
         if (auto self = weak_self.lock(); self) {
+            self->ep_mgr_impl_->stop();
             utility::reset_client_ids(self->configuration_->get_network());
         }
     });
@@ -1516,7 +1510,7 @@ void routing_manager_impl::remove_local(client_t _client) {
     for (const auto& s : get_requested_services(_client)) {
         release_service(_client, s);
     }
-    ep_mgr_impl_->remove_routing_endpoint(_client);
+    stub_->remove_routing_endpoint(_client);
 }
 
 sd::add_routing_info_result_t
@@ -2536,14 +2530,6 @@ void routing_manager_impl::restart_network_state_log_timer() {
     }
 }
 
-void routing_manager_impl::register_client_error_handler(client_t _client, const std::shared_ptr<local_endpoint>& _endpoint) {
-    _endpoint->register_cleanup_handler([weak_self = weak_from_this(), _client](bool) {
-        if (auto self = weak_self.lock(); self) {
-            self->cleanup_client(_client);
-        }
-    });
-}
-
 void routing_manager_impl::cleanup_client(client_t _client) {
     VSOMEIP_INFO_P << "self 0x" << hex4(VSOMEIP_ROUTING_CLIENT) << " handles cleanup of client 0x" << hex4(_client);
     std::scoped_lock its_lock{mutex_};
@@ -3167,6 +3153,7 @@ void routing_manager_impl::status_log_timer_cbk(boost::system::error_code const&
     const uint32_t its_interval = configuration_->get_status_log_interval(host_->get_name(), true);
     VSOMEIP_INFO_P << " ";
 
+    stub_->print_status();
     ep_mgr_impl_->print_status();
     {
         std::scoped_lock its_lock{log_timer_mutex_};
@@ -3482,7 +3469,7 @@ void routing_manager_impl::print_event_statistics(boost::system::error_code cons
 }
 
 bool routing_manager_impl::get_guest(client_t _client, boost::asio::ip::address& _address, port_t& _port) const {
-    return ep_mgr_impl_->get_guest(_client, _address, _port);
+    return stub_->get_guest(_client, _address, _port);
 }
 
 void routing_manager_impl::register_message_acceptance_handler(const message_acceptance_handler_t& _handler) {
@@ -3516,7 +3503,7 @@ void routing_manager_impl::remove_subscriptions(port_t _local_port, const boost:
 }
 
 std::shared_ptr<local_endpoint> routing_manager_impl::find_routing_endpoint(client_t _client) const {
-    return ep_mgr_impl_->find_routing_endpoint(_client);
+    return stub_->find_local_routing_endpoint(_client);
 }
 
 bool routing_manager_impl::send_event(client_t _client, std::shared_ptr<message> _message, bool _force) {
