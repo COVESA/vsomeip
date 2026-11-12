@@ -22,6 +22,10 @@ public:
         boost::system::error_code its_error;
         socket_->close(its_error);
     }
+    asio_udp_socket(asio_udp_socket const&) = delete;
+    asio_udp_socket& operator=(asio_udp_socket const&) = delete;
+    asio_udp_socket(asio_udp_socket&&) = delete;
+    asio_udp_socket& operator=(asio_udp_socket&&) = delete;
 
 private:
     [[nodiscard]] bool is_open() const override { return socket_->is_open(); }
