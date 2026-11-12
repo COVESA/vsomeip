@@ -84,6 +84,9 @@ public:
     void lazy_load_security(const std::string& _client_host, policy_manager_impl& _pm) const;
     void load_security_policies(policy_manager_impl& _pm) const;
 
+    // Check whether the given config file is valid
+    static bool check_file(const std::string& _path);
+
     const std::string& get_network() const;
 
     const boost::asio::ip::address& get_unicast_address() const;

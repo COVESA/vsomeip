@@ -457,12 +457,15 @@ namespace {
 // Keys of a JSON object must be unique, however some legacy configs used them.
 // This worked because boost::property_tree keeps all values of a duplicate key, but most other JSON parsers
 // silently keep only one of them. Only keep the first value, and log an error so such configs get fixed.
-void remove_duplicate_keys(boost::property_tree::ptree& _tree, const std::string& _input, const std::string& _parent, bool _log_errors) {
+// Returns whether there were any duplicate keys.
+bool remove_duplicate_keys(boost::property_tree::ptree& _tree, const std::string& _input, const std::string& _parent, bool _log_errors) {
+    bool has_duplicate_keys{false};
     // The ordered index sorts the members by key, which makes duplicates adjacent, in document order
     for (auto i = _tree.ordered_begin(); i != _tree.not_found();) {
         auto j = std::next(i);
         // Array elements have empty keys
         if (!i->first.empty() && j != _tree.not_found() && j->first == i->first) {
+            has_duplicate_keys = true;
             if (_log_errors) {
                 VSOMEIP_ERROR_P << "Configuration file '" << _input << "' has duplicate key \"" << i->first << "\""
                                 << (_parent.empty() ? "" : " in \"" + _parent + "\"") << ". Ignoring all but the first value.";
@@ -474,25 +477,39 @@ void remove_duplicate_keys(boost::property_tree::ptree& _tree, const std::string
         i = j;
     }
     for (auto& [key, child] : _tree) {
-        remove_duplicate_keys(child, _input, key.empty() ? _parent : key, _log_errors);
+        has_duplicate_keys = remove_duplicate_keys(child, _input, key.empty() ? _parent : key, _log_errors) || has_duplicate_keys;
     }
+    return has_duplicate_keys;
+}
+
+// Returns false if the configuration file cannot be parsed
+bool read_file(const std::string& _input, boost::property_tree::ptree& _tree, bool _log_errors) {
+    try {
+        boost::property_tree::json_parser::read_json(_input, _tree);
+    } catch (const boost::property_tree::json_parser_error& ex) {
+        if (_log_errors) {
+            VSOMEIP_ERROR_P << "Could not parse JSON file '" << _input << "', ex: " << ex.what();
+        }
+        return false;
+    }
+    return true;
 }
 
 } // namespace
+
+bool configuration_impl::check_file(const std::string& _path) {
+    boost::property_tree::ptree tree;
+    return read_file(_path, tree, true) && !remove_duplicate_keys(tree, _path, "", true);
+}
 
 void configuration_impl::load_policy_data(const std::string& _input, std::vector<configuration_element>& _elements,
                                           std::set<std::string, std::less<>>& _failed, bool _mandatory_only, bool _log_errors) const {
     if (is_mandatory(_input) == _mandatory_only) {
         boost::property_tree::ptree tree;
-        try {
-            boost::property_tree::json_parser::read_json(_input, tree);
+        if (read_file(_input, tree, _log_errors)) {
             remove_duplicate_keys(tree, _input, "", _log_errors);
             _elements.push_back({_input, std::move(tree)});
-        } catch (boost::property_tree::json_parser_error& ex) {
-            if (_log_errors) {
-                VSOMEIP_ERROR_P << "Could not parse JSON file '" << _input << "', ex: " << ex.what();
-            }
-
+        } else {
             _failed.insert(_input);
         }
     }
