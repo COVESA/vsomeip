@@ -185,10 +185,7 @@ public:
     uint8_t get_sd_repetitions_max() const;
     ttl_t get_sd_ttl() const;
     int32_t get_sd_cyclic_offer_delay() const;
-    uint8_t get_sd_find_initial_debounce_reps() const;
-    uint32_t get_sd_find_initial_debounce_time() const;
-    uint32_t get_sd_offer_debounce_time() const;
-    uint32_t get_sd_find_debounce_time() const;
+    uint32_t get_sd_debounce_time() const;
     bool get_sd_wait_route_netlink_notification() const;
     uint32_t get_sd_stop_offer_watchdog_time() const override;
     uint32_t get_sd_offers_watchdog_time() const override;
@@ -470,10 +467,7 @@ protected:
     uint8_t sd_repetitions_max_;
     ttl_t sd_ttl_;
     int32_t sd_cyclic_offer_delay_;
-    uint32_t sd_offer_debounce_time_;
-    uint32_t sd_find_debounce_time_;
-    uint8_t sd_find_initial_debounce_reps_;
-    uint32_t sd_find_initial_debounce_time_;
+    uint32_t sd_debounce_time_;
     bool sd_wait_route_netlink_notification_;
     uint32_t sd_stop_offer_watchdog_time_;
     uint32_t sd_offers_watchdog_time_;
@@ -519,10 +513,11 @@ protected:
         ET_TRACING_ENABLE,
         ET_TRACING_SD_ENABLE,
         ET_TRACING_FULL_LOGGING_THRESHOLD,
-        ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_REPS,
-        ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_TIME,
-        ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME,
-        ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_INITIAL_DEBOUNCE_REPS,
+        ET_SERVICE_DISCOVERY_INITIAL_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME, // deprecated, see debounce_time
+        ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME, // deprecated, see debounce_time
         ET_SERVICE_DISCOVERY_TTL_FACTOR_OFFERS,
         ET_SERVICE_DISCOVERY_TTL_FACTOR_SUBSCRIPTIONS,
         ET_ENDPOINT_QUEUE_LIMITS,

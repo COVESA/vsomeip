@@ -14,6 +14,7 @@
 #include <forward_list>
 #include <atomic>
 #include <tuple>
+#include <variant>
 #include <random>
 
 #include <boost/asio/steady_timer.hpp>
@@ -25,6 +26,7 @@
 #include "../../routing/include/remote_subscription.hpp"
 #include "../../utility/include/service_instance_map.hpp"
 
+#include "enumeration_types.hpp"
 #include "observer.hpp"
 #include "service_discovery.hpp"
 #include "ip_option_impl.hpp"
@@ -53,6 +55,12 @@ class service_discovery_host;
 class subscription;
 
 typedef versioned_service_instance_map<std::shared_ptr<request>> requests_t;
+
+// Repetition phase: the offers (serviceinfo) and finds (request) of one debounce tick repeat on one timer.
+// The key carries the entry kind, as a remote service still being searched for may be offered locally meanwhile.
+using repetition_entry_t = std::variant<std::shared_ptr<serviceinfo>, std::shared_ptr<request>>;
+using repetition_key_t = std::pair<entry_type_e, versioned_service_instance_t>;
+using repetition_batch_t = std::map<repetition_key_t, repetition_entry_t>;
 
 struct entry_data_t {
     std::shared_ptr<entry_impl> entry_;
@@ -120,10 +128,11 @@ private:
     bool check_session_id_sequence(const boost::asio::ip::address& _sender, const bool _is_multicast, const session_t& _session,
                                    session_t& _missing_session);
 
-    void insert_find_entries(std::vector<std::shared_ptr<message_impl>>& _messages, const requests_t& _requests);
-    void insert_offer_entries(std::vector<std::shared_ptr<message_impl>>& _messages, const versioned_services_t& _services,
-                              bool _ignore_phase);
+    void insert_find_entry(std::vector<std::shared_ptr<message_impl>>& _messages, const versioned_service_instance_t& _si,
+                           const std::shared_ptr<request>& _request);
+    void insert_offer_entries(std::vector<std::shared_ptr<message_impl>>& _messages, const versioned_services_t& _services);
     void insert_offer_service(std::vector<std::shared_ptr<message_impl>>& _messages, const std::shared_ptr<const serviceinfo>& _info);
+    void insert_repetition_entries(std::vector<std::shared_ptr<message_impl>>& _messages, const repetition_batch_t& _batch);
 
     entry_data_t create_eventgroup_entry(service_t _service, instance_t _instance, eventgroup_t _eventgroup,
                                          const std::shared_ptr<subscription>& _subscription, reliability_type_e _offer_type);
@@ -210,22 +219,38 @@ private:
 
     void update_request(service_t _service, instance_t _instance, major_version_t _major);
 
-    void start_offer_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
-                                    std::scoped_lock<std::mutex> const& _debounce_timer_lock);
-    void stop_offer_debounce_timer();
-    void on_offer_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation);
+    void stop_debounce_timer();
 
-    void start_find_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
-                                   std::scoped_lock<std::mutex> const& _debounce_timer_lock);
-    void stop_find_debounce_timer();
-    void on_find_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation);
+    /**
+     *  Moves the collected offers and the unsent finds into the repetition phase, in one message. _generation is the
+     *  sd_generation_ the wait was armed with: an expiry already queued when stop_debounce_timer() ran cannot be
+     *  cancelled anymore, the mismatch drops it here.
+     */
+    void on_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation);
 
-    void on_repetition_phase_timer_expired(const boost::system::error_code& _error,
-                                           const std::shared_ptr<boost::asio::steady_timer>& _timer, uint8_t _repetition,
-                                           uint32_t _last_delay);
-    void on_find_repetition_phase_timer_expired(const boost::system::error_code& _error,
-                                                const std::shared_ptr<boost::asio::steady_timer>& _timer, uint8_t _repetition,
-                                                uint32_t _last_delay);
+    /**
+     *  Arms the debounce timer for the offers in collected_offers_ and the finds of requested_ not sent yet, unless
+     *  it is already armed or service discovery is not running. Needs to be called with debounce_mutex_ locked
+     */
+    void schedule_debounce_unlocked(std::chrono::milliseconds _duration = std::chrono::milliseconds(0));
+
+    /**
+     * Locks debounce_mutex_ and calls schedule_debounce_unlocked(). Must not be called with requested_mutex_ locked
+     */
+    void schedule_debounce();
+
+    /**
+     *  Whether a find of requested_ still has to be sent, i.e. its sent counter is zero
+     */
+    bool has_unsent_requests();
+
+    /**
+     *  Sends the entries of _batch for the first time and starts their repetition phase.
+     *  Needs to be called with repetition_phase_timers_mutex_ locked.
+     */
+    void start_repetition_phase_unlocked(repetition_batch_t&& _batch);
+    void on_repetition_phase_timer_expired(const boost::system::error_code& _error, const std::weak_ptr<boost::asio::steady_timer>& _timer,
+                                           uint8_t _repetition, uint32_t _last_delay);
     void move_offers_into_main_phase(const std::shared_ptr<boost::asio::steady_timer>& _timer);
 
     bool send_stop_offer(const std::shared_ptr<serviceinfo>& _info);
@@ -356,42 +381,31 @@ private:
     std::unique_ptr<abstract_timer> subscription_expiration_timer_;
     std::chrono::steady_clock::time_point next_subscription_expiration_;
 
-    // Mutex for both find and offer debounce timers. Also protects sd_generation_
-    // sd_generation_ is only checked by the debounce timers.
-    std::mutex debounce_timer_mutex_;
-
     // RNG + SD parameters
     std::mt19937 random_generator_; // used for initial wait phase (see PRS_SOMEIPSD_00399)
-    std::chrono::milliseconds offer_debounce_time_;
     std::chrono::milliseconds repetitions_base_delay_;
     uint8_t repetitions_max_;
     std::chrono::milliseconds cyclic_offer_delay_;
-    boost::asio::steady_timer offer_debounce_timer_;
-    // this map is used to collect offers while for offer debouncing
-    std::mutex collected_offers_mutex_;
+
+    // Debounce: the offers and the finds collected while the timer runs enter the repetition phase together, in one
+    // message.
+    // The timer runs on demand: schedule_debounce_unlocked() arms it when an offer or a find is collected and its expiry does not re-arm
+    // it.
+    std::mutex debounce_mutex_;
+    boost::asio::steady_timer debounce_timer_;
+    bool debounce_armed_{false}; // a wait on debounce_timer_ is pending
+    std::chrono::milliseconds debounce_time_;
     versioned_services_t collected_offers_;
 
-    // interval between debounces during the initial debounce phase of the finds
-    std::chrono::milliseconds find_initial_debounce_time_;
-    // tracks number of remaining debounces for the initial debounce phase of the finds
-    uint8_t remaining_find_initial_debounce_reps_;
-
-    std::chrono::milliseconds find_debounce_time_;
-    boost::asio::steady_timer find_debounce_timer_;
-
-    // this map contains the offers and their timers currently in repetition phase
+    // the batches of offers and finds currently in repetition phase, by their timer
     std::mutex repetition_phase_timers_mutex_;
-    std::map<std::shared_ptr<boost::asio::steady_timer>, versioned_services_t> repetition_phase_timers_;
-
-    // this map contains the finds and their timers currently in repetition phase
-    std::mutex find_repetition_phase_timers_mutex_;
-    std::map<std::shared_ptr<boost::asio::steady_timer>, requests_t> find_repetition_phase_timers_;
+    std::map<std::shared_ptr<boost::asio::steady_timer>, repetition_batch_t> repetition_phase_timers_;
 
     std::mutex main_phase_timer_mutex_;
     boost::asio::steady_timer main_phase_timer_;
 
     std::atomic<bool> is_suspended_;
-    // Guarded by debounce_timer_mutex_.
+
     uint32_t sd_generation_;
 
     std::string sd_multicast_;

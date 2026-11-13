@@ -62,9 +62,7 @@ configuration_impl::configuration_impl(const std::string& _path) :
     sd_port_{VSOMEIP_SD_DEFAULT_PORT}, sd_initial_delay_min_{VSOMEIP_SD_DEFAULT_INITIAL_DELAY_MIN},
     sd_initial_delay_max_{VSOMEIP_SD_DEFAULT_INITIAL_DELAY_MAX}, sd_repetitions_base_delay_{VSOMEIP_SD_DEFAULT_REPETITIONS_BASE_DELAY},
     sd_repetitions_max_{VSOMEIP_SD_DEFAULT_REPETITIONS_MAX}, sd_ttl_{VSOMEIP_SD_DEFAULT_TTL},
-    sd_cyclic_offer_delay_{VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY}, sd_offer_debounce_time_{VSOMEIP_SD_DEFAULT_OFFER_DEBOUNCE_TIME},
-    sd_find_debounce_time_{VSOMEIP_SD_DEFAULT_FIND_DEBOUNCE_TIME}, sd_find_initial_debounce_reps_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_REPS),
-    sd_find_initial_debounce_time_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_TIME),
+    sd_cyclic_offer_delay_{VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY}, sd_debounce_time_{VSOMEIP_SD_DEFAULT_DEBOUNCE_TIME},
     sd_wait_route_netlink_notification_{VSOMEIP_SD_WAIT_ROUTE_NETLINK_NOTIFICATION},
     sd_stop_offer_watchdog_time_{VSOMEIP_SD_STOP_OFFER_WATCHDOG_TIME}, sd_offers_watchdog_time_{VSOMEIP_SD_OFFERS_WATCHDOG_TIME},
     max_configured_message_size_{0}, max_local_message_size_{0}, max_reliable_message_size_{0}, max_unreliable_message_size_{0},
@@ -1830,48 +1828,39 @@ void configuration_impl::load_service_discovery(const configuration_element& _el
                     its_converter >> sd_cyclic_offer_delay_;
                     is_configured_[ET_SERVICE_DISCOVERY_CYCLIC_OFFER_DELAY] = true;
                 }
-            } else if (its_key == "find_initial_debounce_reps") {
-                if (is_configured_[ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_REPS]) {
-                    VSOMEIP_WARNING << "Multiple definitions for service_discovery.find_initial_debounce_reps. Ignoring definition from "
+            } else if (its_key == "debounce_time") {
+                if (is_configured_[ET_SERVICE_DISCOVERY_DEBOUNCE_TIME]) {
+                    VSOMEIP_WARNING << "Multiple definitions for service_discovery.debounce_time. Ignoring definition from "
                                     << _element.name_;
                 } else {
-                    int tmp;
                     its_converter << its_value;
-                    its_converter >> tmp;
-                    if (tmp == static_cast<uint8_t>(tmp)) {
-                        sd_find_initial_debounce_reps_ = static_cast<uint8_t>(tmp);
-                    } else {
-                        VSOMEIP_WARNING << "Invalid value for service_discovery.find_initial_debounce_reps: " << tmp;
-                        sd_find_initial_debounce_reps_ = std::numeric_limits<uint8_t>::max();
+                    its_converter >> sd_debounce_time_;
+                    is_configured_[ET_SERVICE_DISCOVERY_DEBOUNCE_TIME] = true;
+                }
+            } else if (its_key == "offer_debounce_time" || its_key == "find_debounce_time") {
+                // Deprecated: offers and finds share one debounce. The deprecated keys set it unless debounce_time does,
+                // the larger value winning when both are set.
+                VSOMEIP_WARNING << "service_discovery." << its_key << " is deprecated, use service_discovery.debounce_time";
+                bool const is_offer = (its_key == "offer_debounce_time");
+                auto const its_type = is_offer ? ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME : ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME;
+                auto const its_other_type = is_offer ? ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME : ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME;
+                if (is_configured_[its_type]) {
+                    VSOMEIP_WARNING << "Multiple definitions for service_discovery." << its_key << ". Ignoring definition from "
+                                    << _element.name_;
+                } else if (is_configured_[ET_SERVICE_DISCOVERY_DEBOUNCE_TIME]) {
+                    VSOMEIP_WARNING << "Ignoring service_discovery." << its_key << " from " << _element.name_
+                                    << " as service_discovery.debounce_time is set";
+                } else {
+                    uint32_t its_time;
+                    its_converter << its_value;
+                    its_converter >> its_time;
+                    if (is_configured_[its_other_type] && its_time != sd_debounce_time_) {
+                        VSOMEIP_WARNING << "service_discovery.offer_debounce_time and service_discovery.find_debounce_time differ, "
+                                        << "using the larger one as service_discovery.debounce_time";
+                        its_time = std::max(its_time, sd_debounce_time_);
                     }
-                    is_configured_[ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_REPS] = true;
-                }
-            } else if (its_key == "find_initial_debounce_time") {
-                if (is_configured_[ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_TIME]) {
-                    VSOMEIP_WARNING << "Multiple definitions for service_discovery.find_initial_debounce_time. Ignoring definition from "
-                                    << _element.name_;
-                } else {
-                    its_converter << its_value;
-                    its_converter >> sd_find_initial_debounce_time_;
-                    is_configured_[ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_TIME] = true;
-                }
-            } else if (its_key == "offer_debounce_time") {
-                if (is_configured_[ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME]) {
-                    VSOMEIP_WARNING << "Multiple definitions for service_discovery.offer_debounce_time. Ignoring definition from "
-                                    << _element.name_;
-                } else {
-                    its_converter << its_value;
-                    its_converter >> sd_offer_debounce_time_;
-                    is_configured_[ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME] = true;
-                }
-            } else if (its_key == "find_debounce_time") {
-                if (is_configured_[ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME]) {
-                    VSOMEIP_WARNING << "Multiple definitions for service_discovery.find_debounce_time. Ignoring definition from "
-                                    << _element.name_;
-                } else {
-                    its_converter << its_value;
-                    its_converter >> sd_find_debounce_time_;
-                    is_configured_[ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME] = true;
+                    sd_debounce_time_ = its_time;
+                    is_configured_[its_type] = true;
                 }
             } else if (its_key == "ttl_factor_offers") {
                 if (is_configured_[ET_SERVICE_DISCOVERY_TTL_FACTOR_OFFERS]) {
@@ -3517,20 +3506,8 @@ int32_t configuration_impl::get_sd_cyclic_offer_delay() const {
     return sd_cyclic_offer_delay_;
 }
 
-uint8_t configuration_impl::get_sd_find_initial_debounce_reps() const {
-    return sd_find_initial_debounce_reps_;
-}
-
-uint32_t configuration_impl::get_sd_find_initial_debounce_time() const {
-    return sd_find_initial_debounce_time_;
-}
-
-uint32_t configuration_impl::get_sd_offer_debounce_time() const {
-    return sd_offer_debounce_time_;
-}
-
-uint32_t configuration_impl::get_sd_find_debounce_time() const {
-    return sd_find_debounce_time_;
+uint32_t configuration_impl::get_sd_debounce_time() const {
+    return sd_debounce_time_;
 }
 
 bool configuration_impl::get_sd_wait_route_netlink_notification() const {

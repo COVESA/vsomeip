@@ -74,15 +74,13 @@ service_discovery_impl::service_discovery_impl(service_discovery_host* _host, co
     deserializer_(std::make_shared<deserializer>(configuration_->get_buffer_shrink_threshold())), ttl_timer_(io_),
     ttl_timer_runtime_(VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY / 2), ttl_(VSOMEIP_SD_DEFAULT_TTL),
     subscription_expiration_timer_(abstract_socket_factory::get()->create_timer(io_)),
-    offer_debounce_time_(VSOMEIP_SD_DEFAULT_OFFER_DEBOUNCE_TIME), repetitions_base_delay_(VSOMEIP_SD_DEFAULT_REPETITIONS_BASE_DELAY),
-    repetitions_max_(VSOMEIP_SD_DEFAULT_REPETITIONS_MAX), cyclic_offer_delay_(VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY),
-    offer_debounce_timer_(io_), find_initial_debounce_time_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_TIME),
-    remaining_find_initial_debounce_reps_(VSOMEIP_SD_INITIAL_FIND_DEBOUNCE_REPS),
-    find_debounce_time_(VSOMEIP_SD_DEFAULT_FIND_DEBOUNCE_TIME), find_debounce_timer_(io_), main_phase_timer_(io_),
-    is_suspended_(configuration_->get_initial_routing_state() == routing_state_internal_e::SUSPENDED), sd_generation_(0),
-    suspend_stop_offer_watchdog_{io_}, stop_offer_watchdog_time_{VSOMEIP_SD_STOP_OFFER_WATCHDOG_TIME}, offers_watchdog_{io_},
-    offers_watchdog_time_{VSOMEIP_SD_OFFERS_WATCHDOG_TIME}, offers_received_after_last_resume_{0}, offers_received_{0},
-    offer_entries_sent_{0}, offer_entries_sent_after_last_resume_{0}, last_multicast_processed_{std::chrono::steady_clock::now()} {
+    repetitions_base_delay_(VSOMEIP_SD_DEFAULT_REPETITIONS_BASE_DELAY), repetitions_max_(VSOMEIP_SD_DEFAULT_REPETITIONS_MAX),
+    cyclic_offer_delay_(VSOMEIP_SD_DEFAULT_CYCLIC_OFFER_DELAY), debounce_timer_(io_), debounce_time_(VSOMEIP_SD_DEFAULT_DEBOUNCE_TIME),
+    main_phase_timer_(io_), is_suspended_(configuration_->get_initial_routing_state() == routing_state_internal_e::SUSPENDED),
+    sd_generation_(0), suspend_stop_offer_watchdog_{io_}, stop_offer_watchdog_time_{VSOMEIP_SD_STOP_OFFER_WATCHDOG_TIME},
+    offers_watchdog_{io_}, offers_watchdog_time_{VSOMEIP_SD_OFFERS_WATCHDOG_TIME}, offers_received_after_last_resume_{0},
+    offers_received_{0}, offer_entries_sent_{0}, offer_entries_sent_after_last_resume_{0},
+    last_multicast_processed_{std::chrono::steady_clock::now()} {
 
     next_subscription_expiration_ = std::chrono::steady_clock::now() + std::chrono::hours(24);
 }
@@ -106,11 +104,8 @@ void service_discovery_impl::init() {
     repetitions_base_delay_ = std::chrono::milliseconds(configuration_->get_sd_repetitions_base_delay());
     repetitions_max_ = configuration_->get_sd_repetitions_max();
     cyclic_offer_delay_ = std::chrono::milliseconds(configuration_->get_sd_cyclic_offer_delay());
-    remaining_find_initial_debounce_reps_ = configuration_->get_sd_find_initial_debounce_reps();
-    find_initial_debounce_time_ = std::chrono::milliseconds(configuration_->get_sd_find_initial_debounce_time());
-    offer_debounce_time_ = std::chrono::milliseconds(configuration_->get_sd_offer_debounce_time());
+    debounce_time_ = std::chrono::milliseconds(configuration_->get_sd_debounce_time());
     ttl_timer_runtime_ = cyclic_offer_delay_ / 2;
-    find_debounce_time_ = std::chrono::milliseconds(configuration_->get_sd_find_debounce_time());
 
     ttl_factor_offers_ = configuration_->get_ttl_factor_offers();
     ttl_factor_subscriptions_ = configuration_->get_ttl_factor_subscribes();
@@ -179,31 +174,28 @@ void service_discovery_impl::start(const versioned_services_t& _offers, bool _st
         }
     }
 
-    // Start processing incoming messages.
-    {
-        std::scoped_lock its_lock(mutex_);
-        sessions_received_.clear();
-        sessions_received_by_peer_.clear();
-        is_suspended_ = false;
-    }
-
-    if (restart_endpoint) {
-        // Resume sd endpoint
-        endpoint_->restart();
-    }
-
-    // collect the offers before the initial wait phase is started, otherwise
-    // they may miss its end and be delayed by one offer debounce time
+    // Hand over the offers: will not trigger the offer debounce immediately as it is still disabled.
+    // Will be blocked until the debouce timer is enabled.
     for (const auto& [service, info] : _offers) {
         offer_service(info);
     }
 
-    start_main_phase_timer();
+    // Start processing incoming messages.
     {
-        std::scoped_lock its_lock{debounce_timer_mutex_};
-        start_offer_debounce_timer(initial_delay, sd_generation_, its_lock);
-        start_find_debounce_timer(initial_delay, sd_generation_, its_lock);
+        std::scoped_lock its_lock(mutex_, debounce_mutex_);
+        sessions_received_.clear();
+        sessions_received_by_peer_.clear();
+        is_suspended_ = false;
+
+        if (restart_endpoint) {
+            // Resume sd endpoint
+            endpoint_->restart();
+        }
+
+        schedule_debounce_unlocked(initial_delay);
     }
+
+    start_main_phase_timer();
     start_ttl_timer();
 }
 
@@ -211,15 +203,13 @@ void service_discovery_impl::suspend() {
     std::scoped_lock its_lock(mutex_);
     is_suspended_ = true;
     stop_ttl_timer();
-    {
-        std::scoped_lock its_lock{debounce_timer_mutex_};
-        ++sd_generation_;
-    }
-    stop_find_debounce_timer();
-    stop_offer_debounce_timer();
+    stop_debounce_timer();
     stop_main_phase_timer();
     offers_watchdog_.cancel();
     observed_hosts_.clear();
+
+    std::scoped_lock its_rep_lock(repetition_phase_timers_mutex_);
+    repetition_phase_timers_.clear();
 }
 
 void service_discovery_impl::suspend_endpoint() {
@@ -239,18 +229,9 @@ void service_discovery_impl::stop() {
     suspend(); // for general cleanup
 
     {
-        std::scoped_lock its_lock(collected_offers_mutex_);
+        std::scoped_lock its_lock(debounce_mutex_);
         collected_offers_.clear(); // because it holds refs to serviceinfo (therefore endpoints)
     }
-    {
-        std::scoped_lock its_lock(repetition_phase_timers_mutex_);
-        repetition_phase_timers_.clear();
-    }
-    {
-        std::scoped_lock its_lock(find_repetition_phase_timers_mutex_);
-        find_repetition_phase_timers_.clear();
-    }
-
     {
         std::scoped_lock its_lock(subscribed_mutex_);
         pending_remote_subscriptions_.clear();
@@ -276,6 +257,8 @@ void service_discovery_impl::request_service(service_t _service, instance_t _ins
     if (state_changed) {
         VSOMEIP_INFO << "REQUEST SD: [" << hex4(_service) << "." << hex4(_instance) << ":" << static_cast<int>(_major) << "." << _minor
                      << "]";
+        // The new request is sent with the next debounce.
+        schedule_debounce();
     }
 }
 
@@ -297,18 +280,32 @@ void service_discovery_impl::release_service(service_t _service, instance_t _ins
 }
 
 void service_discovery_impl::reset_request_sent_counter(service_t _service, instance_t _instance, major_version_t _major) {
+    bool its_reset(false);
+    {
+        std::scoped_lock its_lock{requested_mutex_};
+        // Only the major whose TTL expired goes back into the FindService repetition phase; another,
+        // still-available major must keep its own "already found" state.
+        if (auto it = requested_.find(versioned_service_instance_t{_service, _instance, _major}); it != requested_.end()) {
+            it->second->set_sent_counter(0);
+            its_reset = true;
+        }
+        // Unlike an event, a FindService request may legitimately be made for ANY_MAJOR and is stored
+        // under that key. TTL expiry is always reported for a concrete major, but such a requester cares
+        // about any major disappearing exactly as much as it cared about one appearing.
+        if (auto it = requested_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR}); it != requested_.end()) {
+            it->second->set_sent_counter(0);
+            its_reset = true;
+        }
+    }
+    if (its_reset) {
+        // The request is sent again with the next debounce.
+        schedule_debounce();
+    }
+}
+
+bool service_discovery_impl::has_unsent_requests() {
     std::scoped_lock its_lock{requested_mutex_};
-    // Only the major whose TTL expired goes back into the FindService repetition phase; another,
-    // still-available major must keep its own "already found" state.
-    if (auto it = requested_.find(versioned_service_instance_t{_service, _instance, _major}); it != requested_.end()) {
-        it->second->set_sent_counter(0);
-    }
-    // Unlike an event, a FindService request may legitimately be made for ANY_MAJOR and is stored
-    // under that key. TTL expiry is always reported for a concrete major, but such a requester cares
-    // about any major disappearing exactly as much as it cared about one appearing.
-    if (auto it = requested_.find(versioned_service_instance_t{_service, _instance, ANY_MAJOR}); it != requested_.end()) {
-        it->second->set_sent_counter(0);
-    }
+    return std::any_of(requested_.begin(), requested_.end(), [](const auto& _request) { return _request.second->get_sent_counter() == 0; });
 }
 
 void service_discovery_impl::update_request(service_t _service, instance_t _instance, major_version_t _major) {
@@ -760,50 +757,60 @@ bool service_discovery_impl::check_session_id_sequence(const boost::asio::ip::ad
     return true;
 }
 
-void service_discovery_impl::insert_find_entries(std::vector<std::shared_ptr<message_impl>>& _messages, const requests_t& _requests) {
+void service_discovery_impl::insert_find_entry(std::vector<std::shared_ptr<message_impl>>& _messages,
+                                               const versioned_service_instance_t& _si, const std::shared_ptr<request>& _request) {
+    std::scoped_lock its_lock(requested_mutex_);
+
+    // check if release_service was called / offer was received
+    if (requested_.count(_si) == 0) {
+        return;
+    }
+    uint8_t its_sent_counter = _request->get_sent_counter();
+    if (its_sent_counter >= repetitions_max_ + 1) {
+        return;
+    }
+
+    auto its_entry = std::make_shared<serviceentry_impl>();
+    its_entry->set_type(entry_type_e::FIND_SERVICE);
+    its_entry->set_service(_si.service);
+    its_entry->set_instance(_si.instance);
+    its_entry->set_major_version(_request->get_major());
+    its_entry->set_minor_version(_request->get_minor());
+    its_entry->set_ttl(_request->get_ttl());
+    its_sent_counter++;
+    _request->set_sent_counter(its_sent_counter);
 
     entry_data_t its_data;
-    its_data.entry_ = its_data.other_ = nullptr;
-
-    for (const auto& [its_si, its_request] : _requests) {
-        std::scoped_lock its_lock(requested_mutex_);
-
-        // check if release_service was called / offer was received
-        if (requested_.count(its_si) > 0) {
-            uint8_t its_sent_counter = its_request->get_sent_counter();
-            if (its_sent_counter != repetitions_max_ + 1) {
-                auto its_entry = std::make_shared<serviceentry_impl>();
-                if (its_entry) {
-                    its_entry->set_type(entry_type_e::FIND_SERVICE);
-                    its_entry->set_service(its_si.service);
-                    its_entry->set_instance(its_si.instance);
-                    its_entry->set_major_version(its_request->get_major());
-                    its_entry->set_minor_version(its_request->get_minor());
-                    its_entry->set_ttl(its_request->get_ttl());
-                    its_sent_counter++;
-
-                    its_request->set_sent_counter(its_sent_counter);
-
-                    its_data.entry_ = its_entry;
-                    add_entry_data(_messages, its_data);
-                } else {
-                    VSOMEIP_ERROR_P << "Failed to create service entry!";
-                }
-            }
-        }
-    }
+    its_data.entry_ = its_entry;
+    its_data.other_ = nullptr;
+    add_entry_data(_messages, its_data);
 }
 
 void service_discovery_impl::insert_offer_entries(std::vector<std::shared_ptr<message_impl>>& _messages,
-                                                  const versioned_services_t& _services, bool _ignore_phase) {
+                                                  const versioned_services_t& _services) {
     if (is_suspended_) {
         return;
     }
     for (const auto& [service_instance, info] : _services) {
         // Only insert services that are ready to be offered. A service configured with both
         // reliable and unreliable endpoints is withheld until BOTH endpoints are up.
-        if ((_ignore_phase || info->is_in_mainphase()) && info->is_ready_to_offer()) {
+        if (info->is_in_mainphase() && info->is_ready_to_offer()) {
             insert_offer_service(_messages, info);
+        }
+    }
+}
+
+void service_discovery_impl::insert_repetition_entries(std::vector<std::shared_ptr<message_impl>>& _messages,
+                                                       const repetition_batch_t& _batch) {
+    for (const auto& [its_key, its_entry] : _batch) {
+        if (auto const its_info = std::get_if<std::shared_ptr<serviceinfo>>(&its_entry)) {
+            // Only insert services that are ready to be offered. A service configured with both
+            // reliable and unreliable endpoints is withheld until BOTH endpoints are up.
+            if ((*its_info)->is_ready_to_offer()) {
+                insert_offer_service(_messages, *its_info);
+            }
+        } else if (auto const its_request = std::get_if<std::shared_ptr<request>>(&its_entry)) {
+            insert_find_entry(_messages, its_key.second, *its_request);
         }
     }
 }
@@ -2590,141 +2597,87 @@ void service_discovery_impl::offer_service(const std::shared_ptr<serviceinfo>& _
     instance_t instance = _info->get_instance();
     major_version_t major_version = _info->get_major();
 
-    std::scoped_lock its_lock(collected_offers_mutex_);
+    std::scoped_lock its_lock(debounce_mutex_);
     // no-op if the offer is already collected
     collected_offers_.emplace(versioned_service_instance_t{service, instance, major_version}, _info);
+    schedule_debounce_unlocked();
 }
 
-void service_discovery_impl::start_find_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
-                                                       [[maybe_unused]] std::scoped_lock<std::mutex> const& _debounce_timer_lock) {
-    find_debounce_timer_.expires_after(_duration);
-    find_debounce_timer_.async_wait(
-            std::bind(&service_discovery_impl::on_find_debounce_timer_expired, this, std::placeholders::_1, _generation));
-}
-
-void service_discovery_impl::stop_find_debounce_timer() {
-    std::scoped_lock its_lock{debounce_timer_mutex_};
+void service_discovery_impl::stop_debounce_timer() {
+    std::scoped_lock its_lock{debounce_mutex_};
+    debounce_armed_ = false;
+    // cancel() cannot recall an expiry that is already queued: the cycle mismatch makes it return instead.
+    ++sd_generation_;
     try {
-        find_debounce_timer_.cancel();
+        debounce_timer_.cancel();
     } catch (boost::system::system_error&) {
         // ignore
     }
 }
 
-// initial delay
-void service_discovery_impl::on_find_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation) {
+void service_discovery_impl::schedule_debounce_unlocked(std::chrono::milliseconds _duration) {
+    if (is_suspended_ || debounce_armed_ || !endpoint_) {
+        return;
+    }
+
+    // The first debounces after init() may collect for longer, so that more of the entries of the startup share a message.
+    std::chrono::milliseconds its_debounce_time = debounce_time_;
+    if (_duration > std::chrono::milliseconds::zero()) {
+        its_debounce_time = _duration;
+    }
+
+    debounce_armed_ = true;
+    debounce_timer_.expires_after(its_debounce_time);
+    debounce_timer_.async_wait(
+            std::bind(&service_discovery_impl::on_debounce_timer_expired, shared_from_this(), std::placeholders::_1, sd_generation_));
+}
+
+void service_discovery_impl::schedule_debounce() {
+    std::scoped_lock its_lock(debounce_mutex_);
+    schedule_debounce_unlocked();
+}
+
+void service_discovery_impl::on_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation) {
     if (_error) { // timer was canceled
         return;
     }
 
-    std::scoped_lock its_debounce_timer_lock{debounce_timer_mutex_};
+    std::scoped_lock its_lock(debounce_mutex_, repetition_phase_timers_mutex_);
     if (_generation != sd_generation_) {
-        VSOMEIP_INFO_P << "Timer was started before suspend and is now stopped";
+        // The expiry was already queued when the timer was stopped, so it belongs to the previous cycle: the collected offers
+        // and finds wait for the wait armed by the next start(), and debounce_armed_ already describes that one.
         return;
     }
+    // One-shot: the next collected offer or find arms the timer again.
+    debounce_armed_ = false;
 
-    std::chrono::milliseconds duration = [this]() {
-        if (remaining_find_initial_debounce_reps_ > 0) {
-            --remaining_find_initial_debounce_reps_;
-            return find_initial_debounce_time_;
-        } else {
-            return find_debounce_time_;
-        }
-    }();
-
-    // Only copy the accumulated requests of the initial wait phase
-    // if the sent counter for the request is zero.
-    requests_t repetition_phase_finds;
+    // Take the offers and the finds accumulated during the debounce / the initial wait phase: they enter the
+    // repetition phase together, in one message.
+    repetition_batch_t its_batch;
+    for (const auto& [si, info] : collected_offers_) {
+        its_batch.try_emplace(repetition_key_t{entry_type_e::OFFER_SERVICE, si}, info);
+    }
+    collected_offers_.clear();
     {
-        std::scoped_lock its_lock(requested_mutex_);
+        std::scoped_lock its_requested_lock(requested_mutex_);
         for (const auto& [si, req] : requested_) {
             if (req->get_sent_counter() == 0) {
-                repetition_phase_finds[si] = req;
+                its_batch.try_emplace(repetition_key_t{entry_type_e::FIND_SERVICE, si}, req);
             }
         }
     }
 
-    if (repetition_phase_finds.empty()) {
-        // TODO: we should *definitely* start this timer on demand instead of looping it constantly!
-        start_find_debounce_timer(duration, _generation, its_debounce_timer_lock);
+    if (its_batch.empty()) {
+        // the collected offers were stopped / the requests released again before the debounce ended
         return;
     }
 
-    // Sent out finds for the first time as initial wait phase ended
-    std::vector<std::shared_ptr<message_impl>> its_messages;
-    auto its_message = std::make_shared<message_impl>();
-    its_messages.push_back(its_message);
-    // Serialize and send FindService (increments sent counter in requested_ map)
-    insert_find_entries(its_messages, repetition_phase_finds);
-    send(its_messages);
-
-    std::chrono::milliseconds its_delay(repetitions_base_delay_);
-    uint8_t its_repetitions(1);
-
-    auto its_timer = std::make_shared<boost::asio::steady_timer>(io_);
-    {
-        std::scoped_lock its_lock(find_repetition_phase_timers_mutex_);
-        find_repetition_phase_timers_[its_timer] = repetition_phase_finds;
-    }
-
-    its_timer->expires_after(its_delay);
-    its_timer->async_wait(std::bind(&service_discovery_impl::on_find_repetition_phase_timer_expired, this, std::placeholders::_1, its_timer,
-                                    its_repetitions, its_delay.count()));
-    start_find_debounce_timer(duration, _generation, its_debounce_timer_lock);
+    start_repetition_phase_unlocked(std::move(its_batch));
 }
 
-void service_discovery_impl::start_offer_debounce_timer(std::chrono::milliseconds _duration, uint32_t _generation,
-                                                        [[maybe_unused]] std::scoped_lock<std::mutex> const& _debounce_timer_lock) {
-    offer_debounce_timer_.expires_after(_duration);
-    offer_debounce_timer_.async_wait(
-            std::bind(&service_discovery_impl::on_offer_debounce_timer_expired, this, std::placeholders::_1, _generation));
-}
-
-void service_discovery_impl::stop_offer_debounce_timer() {
-    std::scoped_lock its_lock{debounce_timer_mutex_};
-    try {
-        offer_debounce_timer_.cancel();
-    } catch (boost::system::system_error&) {
-        // ignore
-    }
-}
-
-void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system::error_code& _error, uint32_t _generation) {
-    if (_error) { // timer was canceled
-        return;
-    }
-
-    std::scoped_lock its_lock(collected_offers_mutex_, repetition_phase_timers_mutex_);
-    std::scoped_lock its_debounce_timer_lock{debounce_timer_mutex_};
-    if (_generation != sd_generation_) {
-        VSOMEIP_INFO_P << "Timer was started before suspend and is now stopped";
-        return;
-    }
-
-    // Copy the accumulated offers of the initial wait phase
-    versioned_services_t repetition_phase_offers;
-    bool new_offers(false);
-    {
-        if (collected_offers_.size()) {
-            repetition_phase_offers = collected_offers_;
-            collected_offers_.clear();
-            new_offers = true;
-        }
-    }
-
-    if (!new_offers) {
-        // TODO: we should *definitely* start this timer on demand instead of looping it constantly!
-        start_offer_debounce_timer(offer_debounce_time_, _generation, its_debounce_timer_lock);
-        return;
-    }
-
-    // Sent out offers for the first time as initial wait phase ended
-    std::vector<std::shared_ptr<message_impl>> its_messages;
-    auto its_message = std::make_shared<message_impl>();
-    its_messages.push_back(its_message);
-    insert_offer_entries(its_messages, repetition_phase_offers, true);
-
-    // Serialize and send
+void service_discovery_impl::start_repetition_phase_unlocked(repetition_batch_t&& _batch) {
+    std::vector<std::shared_ptr<message_impl>> its_messages = {std::make_shared<message_impl>()};
+    insert_repetition_entries(its_messages, _batch);
     send(its_messages);
 
     std::chrono::milliseconds its_delay(0);
@@ -2735,105 +2688,80 @@ void service_discovery_impl::on_offer_debounce_timer_expired(const boost::system
         its_delay = repetitions_base_delay_;
         its_repetitions = 1;
     } else {
-        // If repetitions_max is set to zero repetition phase is skipped,
-        // therefore wait one cyclic offer delay before entering main phase
+        // If repetitions_max is set to zero repetition phase is skipped: the finds are done,
+        // the offers wait one cyclic offer delay before entering main phase
+        std::erase_if(_batch, [](const auto& _entry) { return _entry.first.first == entry_type_e::FIND_SERVICE; });
+        if (_batch.empty()) {
+            return;
+        }
         its_delay = cyclic_offer_delay_;
         its_repetitions = 0;
     }
 
     auto its_timer = std::make_shared<boost::asio::steady_timer>(io_);
-
-    repetition_phase_timers_[its_timer] = repetition_phase_offers;
+    repetition_phase_timers_[its_timer] = std::move(_batch);
 
     its_timer->expires_after(its_delay);
     its_timer->async_wait(std::bind(&service_discovery_impl::on_repetition_phase_timer_expired, this, std::placeholders::_1, its_timer,
                                     its_repetitions, its_delay.count()));
-    start_offer_debounce_timer(offer_debounce_time_, _generation, its_debounce_timer_lock);
 }
 
 void service_discovery_impl::on_repetition_phase_timer_expired(const boost::system::error_code& _error,
-                                                               const std::shared_ptr<boost::asio::steady_timer>& _timer,
-                                                               uint8_t _repetition, uint32_t _last_delay) {
+                                                               const std::weak_ptr<boost::asio::steady_timer>& _timer, uint8_t _repetition,
+                                                               uint32_t _last_delay) {
     if (_error) {
         return;
     }
+
+    auto its_timer = _timer.lock();
+    if (!its_timer) {
+        return;
+    }
+
+    std::scoped_lock its_lock(repetition_phase_timers_mutex_);
     if (_repetition == 0) {
-        std::scoped_lock its_lock(repetition_phase_timers_mutex_);
         // We waited one cyclic offer delay, the offers can now be sent in the
         // main phase and the timer can be deleted
-        move_offers_into_main_phase(_timer);
-    } else {
-        std::scoped_lock its_lock(repetition_phase_timers_mutex_);
-        auto its_timer_pair = repetition_phase_timers_.find(_timer);
-        if (its_timer_pair != repetition_phase_timers_.end()) {
-            std::chrono::milliseconds new_delay(0);
-            uint8_t repetition(0);
-            if (_repetition <= repetitions_max_) {
-                // Sent offers, double time to wait and start timer again.
-                std::vector<std::shared_ptr<message_impl>> its_messages;
-                auto its_message = std::make_shared<message_impl>();
-                its_messages.push_back(its_message);
-                insert_offer_entries(its_messages, its_timer_pair->second, true);
-
-                // Serialize and send
-                send(its_messages);
-
-                new_delay = std::chrono::milliseconds(_last_delay * 2);
-                repetition = ++_repetition;
-            } else {
-                // Repetition phase is now over we have to sleep one cyclic
-                // offer delay before it's allowed to sent the offer again.
-                // If the last offer was sent shorter than half the
-                // configured cyclic_offer_delay_ago the offers are directly
-                // moved into the mainphase to avoid potentially sleeping twice
-                // the cyclic offer delay before moving the offers in to main
-                // phase
-                if (last_offer_shorter_half_offer_delay_ago()) {
-                    move_offers_into_main_phase(_timer);
-                    return;
-                } else {
-                    new_delay = cyclic_offer_delay_;
-                    repetition = 0;
-                }
-            }
-
-            its_timer_pair->first->expires_after(new_delay);
-            its_timer_pair->first->async_wait(std::bind(&service_discovery_impl::on_repetition_phase_timer_expired, this,
-                                                        std::placeholders::_1, its_timer_pair->first, repetition, new_delay.count()));
-        }
-    }
-}
-
-void service_discovery_impl::on_find_repetition_phase_timer_expired(const boost::system::error_code& _error,
-                                                                    const std::shared_ptr<boost::asio::steady_timer>& _timer,
-                                                                    uint8_t _repetition, uint32_t _last_delay) {
-    if (_error) {
+        move_offers_into_main_phase(its_timer);
         return;
     }
+    auto its_timer_pair = repetition_phase_timers_.find(its_timer);
+    if (its_timer_pair == repetition_phase_timers_.end()) {
+        return;
+    }
+    std::chrono::milliseconds new_delay(0);
+    uint8_t repetition(0);
+    if (_repetition <= repetitions_max_) {
+        // Send the offers and finds of the batch in one message, double time to wait and start timer again.
+        std::vector<std::shared_ptr<message_impl>> its_messages = {std::make_shared<message_impl>()};
+        insert_repetition_entries(its_messages, its_timer_pair->second);
+        send(its_messages);
 
-    std::scoped_lock its_lock(find_repetition_phase_timers_mutex_);
-    auto its_timer_pair = find_repetition_phase_timers_.find(_timer);
-    if (its_timer_pair != find_repetition_phase_timers_.end()) {
-        std::chrono::milliseconds new_delay(0);
-        uint8_t repetition(0);
-        if (_repetition <= repetitions_max_) {
-            // Sent findService entries in one message, double time to wait and start timer again.
-            std::vector<std::shared_ptr<message_impl>> its_messages;
-            auto its_message = std::make_shared<message_impl>();
-            its_messages.push_back(its_message);
-            insert_find_entries(its_messages, its_timer_pair->second);
-            send(its_messages);
-            new_delay = std::chrono::milliseconds(_last_delay * 2);
-            repetition = ++_repetition;
-        } else {
-            // Repetition phase is now over, erase the timer on next expiry time
-            find_repetition_phase_timers_.erase(its_timer_pair);
+        new_delay = std::chrono::milliseconds(_last_delay * 2);
+        repetition = ++_repetition;
+    } else {
+        // Repetition phase is now over: the finds are done.
+        std::erase_if(its_timer_pair->second, [](const auto& _entry) { return _entry.first.first == entry_type_e::FIND_SERVICE; });
+
+        if (its_timer_pair->second.empty()) {
+            repetition_phase_timers_.erase(its_timer_pair);
             return;
         }
-        its_timer_pair->first->expires_after(new_delay);
-        its_timer_pair->first->async_wait(std::bind(&service_discovery_impl::on_find_repetition_phase_timer_expired, this,
-                                                    std::placeholders::_1, its_timer_pair->first, repetition, new_delay.count()));
+        // The offers have to sleep one cyclic offer delay before it's allowed to sent them again.
+        // If the last offer was sent shorter than half the configured cyclic_offer_delay ago the
+        // offers are directly moved into the main phase to avoid potentially sleeping twice the
+        // cyclic offer delay before moving the offers into the main phase.
+        if (last_offer_shorter_half_offer_delay_ago()) {
+            move_offers_into_main_phase(its_timer);
+            return;
+        }
+        new_delay = cyclic_offer_delay_;
+        repetition = 0;
     }
+
+    its_timer_pair->first->expires_after(new_delay);
+    its_timer_pair->first->async_wait(std::bind(&service_discovery_impl::on_repetition_phase_timer_expired, shared_from_this(),
+                                                std::placeholders::_1, its_timer_pair->first, repetition, new_delay.count()));
 }
 
 void service_discovery_impl::move_offers_into_main_phase(const std::shared_ptr<boost::asio::steady_timer>& _timer) {
@@ -2841,8 +2769,10 @@ void service_discovery_impl::move_offers_into_main_phase(const std::shared_ptr<b
     // this function set flag on all serviceinfos bound to this timer that they
     // will be included in the cyclic offers from now on
     if (const auto timer = repetition_phase_timers_.find(_timer); timer != repetition_phase_timers_.end()) {
-        for (const auto& [service_instance, info] : timer->second) {
-            info->set_is_in_mainphase(true);
+        for (const auto& [its_key, its_entry] : timer->second) {
+            if (auto const its_info = std::get_if<std::shared_ptr<serviceinfo>>(&its_entry)) {
+                (*its_info)->set_is_in_mainphase(true);
+            }
         }
         repetition_phase_timers_.erase(_timer);
     }
@@ -2864,21 +2794,24 @@ void service_discovery_impl::stop_offer_service(const std::shared_ptr<serviceinf
     };
     // Delete from initial phase offers
     {
-        std::scoped_lock collected_offers_lock(collected_offers_mutex_);
+        std::scoped_lock collected_offers_lock(debounce_mutex_);
         remove_from_container(collected_offers_);
     }
 
-    // Delete from repetition phase offers
+    // Delete from repetition phase offers.
     {
         std::scoped_lock repetition_phase_lock(repetition_phase_timers_mutex_);
-        for (auto rpt = repetition_phase_timers_.begin(); rpt != repetition_phase_timers_.end();) {
-            remove_from_container(rpt->second);
-            if (!rpt->second.size()) {
-                rpt = repetition_phase_timers_.erase(rpt);
-            } else {
-                ++rpt;
+        repetition_key_t const its_key{entry_type_e::OFFER_SERVICE, versioned_service_instance_t{service, instance, major}};
+        std::erase_if(repetition_phase_timers_, [&_info, &its_key, &stop_offer_required](auto& _entry) {
+            if (auto found_offer = _entry.second.find(its_key); found_offer != _entry.second.end()) {
+                auto const its_info = std::get_if<std::shared_ptr<serviceinfo>>(&found_offer->second);
+                if (its_info && *its_info == _info) {
+                    stop_offer_required = true;
+                    _entry.second.erase(found_offer);
+                }
             }
-        }
+            return _entry.second.empty();
+        });
     }
 
     if (is_suspended_) {
@@ -2957,7 +2890,7 @@ void service_discovery_impl::on_main_phase_timer_expired(const boost::system::er
         std::scoped_lock its_lock(offer_mutex_);
         std::vector<std::shared_ptr<message_impl>> its_messages = {std::make_shared<message_impl>()};
         versioned_services_t its_offers = host_->get_offered_services();
-        insert_offer_entries(its_messages, its_offers, false);
+        insert_offer_entries(its_messages, its_offers);
         send(its_messages);
     }
 
@@ -3000,8 +2933,8 @@ void service_discovery_impl::send_uni_or_multicast_offerservice(const std::share
 }
 
 bool service_discovery_impl::is_in_initial_wait_phase(const std::shared_ptr<const serviceinfo>& _info) {
-    // Offers stay in collected_offers_ until the offer debounce timer moves them into the repetition phase
-    std::scoped_lock its_lock(collected_offers_mutex_);
+    // Offers stay in collected_offers_ until the debounce timer moves them into the repetition phase
+    std::scoped_lock its_lock(debounce_mutex_);
     if (auto const it = collected_offers_.find({_info->get_service(), _info->get_instance(), _info->get_major()});
         it != collected_offers_.end()) {
         return it->second == _info;

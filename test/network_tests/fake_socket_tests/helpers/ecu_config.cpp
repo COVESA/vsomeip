@@ -118,6 +118,11 @@ ecu_config& ecu_config::with_initial_delay(uint32_t min, uint32_t max) {
     return *this;
 }
 
+ecu_config& ecu_config::with_debounce_time(std::chrono::milliseconds _time) {
+    service_discovery_.debounce_time_ = _time;
+    return *this;
+}
+
 ecu_config& ecu_config::with_offers_watchdog(std::chrono::milliseconds _time) {
     service_discovery_.offers_watchdog_ = _time;
     return *this;
@@ -359,6 +364,9 @@ void write_service_discovery(std::ostringstream& o, bool enabled, const service_
         }
         if (sd.cyclic_offer_delay_) {
             o << R"(, "cyclic_offer_delay" : ")" << sd.cyclic_offer_delay_->count() << "\"";
+        }
+        if (sd.debounce_time_) {
+            o << R"(, "debounce_time" : ")" << sd.debounce_time_->count() << "\"";
         }
         if (sd.offers_watchdog_) {
             o << R"(, "offers_watchdog" : ")" << sd.offers_watchdog_->count() << "\"";

@@ -661,8 +661,7 @@ void check_file(const std::string& _config_file, const std::string& _expected_un
     EXPECT_TRUE(check<int32_t>(cyclic_offer_delay, static_cast<int32_t>(_expected_cyclic_offer_delay), "SD CYCLIC OFFER DELAY"));
     EXPECT_TRUE(
             check<bool>(wait_route_netlink_notification, _expected_wait_route_netlink_notification, "SD WAIT ROUTE NETLINK NOTIFICATION"));
-    EXPECT_EQ(10u, its_configuration->get_sd_offer_debounce_time());
-    EXPECT_EQ(11u, its_configuration->get_sd_find_debounce_time());
+    EXPECT_EQ(10u, its_configuration->get_sd_debounce_time());
 }
 
 TEST(configuration_test, check_config_file) {
@@ -1207,6 +1206,81 @@ TEST(configuration_test, eventgroup_multiple_events) {
     EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8001), vsomeip::reliability_type_e::RT_UNRELIABLE);
     EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8002), vsomeip::reliability_type_e::RT_UNRELIABLE);
     EXPECT_EQ(conf->get_event_reliability({0x1234, 0x0001, vsomeip::DEFAULT_MAJOR}, 0x8003), vsomeip::reliability_type_e::RT_UNRELIABLE);
+}
+
+TEST(configuration_test, sd_debounce_deprecated_keys) {
+    /// Offers and finds share one debounce: service_discovery.debounce_time replaces offer_debounce_time and find_debounce_time,
+    /// initial_debounce_reps/time replace find_initial_debounce_reps/time. The deprecated keys are still accepted.
+
+    // Both deprecated debounce times, differing: the larger one is the debounce time.
+    write_config("sd_debounce_deprecated_both.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "service-discovery": {
+        "enable": "true",
+        "offer_debounce_time": "10",
+        "find_debounce_time": "30"
+    }
+}
+    )");
+    std::shared_ptr<vsomeip::configuration> conf = load_config("sd_debounce_deprecated_both", "sd_debounce_deprecated_both.json");
+    ASSERT_TRUE(conf);
+    EXPECT_EQ(30u, conf->get_sd_debounce_time());
+    // The larger one wins regardless of the order.
+    write_config("sd_debounce_deprecated_both_reversed.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "service-discovery": {
+        "enable": "true",
+        "find_debounce_time": "10",
+        "offer_debounce_time": "30"
+    }
+}
+    )");
+    conf = load_config("sd_debounce_deprecated_both_reversed", "sd_debounce_deprecated_both_reversed.json");
+    ASSERT_TRUE(conf);
+    EXPECT_EQ(30u, conf->get_sd_debounce_time());
+
+    // A single deprecated key sets the debounce time.
+    write_config("sd_debounce_deprecated_find.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "service-discovery": {
+        "enable": "true",
+        "find_debounce_time": "40"
+    }
+}
+    )");
+    conf = load_config("sd_debounce_deprecated_find", "sd_debounce_deprecated_find.json");
+    ASSERT_TRUE(conf);
+    EXPECT_EQ(40u, conf->get_sd_debounce_time());
+
+    // debounce_time set: the deprecated keys are ignored, whether they come before or after it.
+    write_config("sd_debounce_new_wins.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "service-discovery": {
+        "enable": "true",
+        "offer_debounce_time": "50",
+        "debounce_time": "15",
+        "find_debounce_time": "60"
+    }
+}
+    )");
+    conf = load_config("sd_debounce_new_wins", "sd_debounce_new_wins.json");
+    ASSERT_TRUE(conf);
+    EXPECT_EQ(15u, conf->get_sd_debounce_time());
+
+    // Nothing set: the defaults.
+    write_config("sd_debounce_defaults.json", R"(
+{
+    "unicast": "10.0.2.15",
+    "service-discovery": { "enable": "true" }
+}
+    )");
+    conf = load_config("sd_debounce_defaults", "sd_debounce_defaults.json");
+    ASSERT_TRUE(conf);
+    EXPECT_EQ(20u, conf->get_sd_debounce_time());
 }
 
 int main(int argc, char** argv) {

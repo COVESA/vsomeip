@@ -123,6 +123,9 @@ struct service_discovery_config {
     // vsomeip's own config parsing/usage (configuration_impl.cpp, service_discovery_impl.cpp) treats
     // the raw JSON number as milliseconds with no other unit conversion -- matching that here.
     std::optional<std::chrono::milliseconds> cyclic_offer_delay_;
+    // Unset -> omitted from the JSON, so VSOMEIP_SD_DEFAULT_DEBOUNCE_TIME (20ms) applies: the time the SD collects
+    // offers and finds before sending them in one message.
+    std::optional<std::chrono::milliseconds> debounce_time_;
     // Unset -> omitted from the JSON, so VSOMEIP_SD_OFFERS_WATCHDOG_TIME applies; zero disables the watchdog.
     std::optional<std::chrono::milliseconds> offers_watchdog_;
     // true -> the routing manager starts in RS_SUSPENDED ("initial_state" : "suspended").
@@ -156,6 +159,9 @@ struct ecu_config {
     ecu_config& add_interface(std::vector<interface> offered, vsomeip::port_t base_port = 30501);
 
     ecu_config& with_initial_delay(uint32_t min, uint32_t max);
+
+    /// Sets service_discovery.debounce_time, the time offers and finds are collected before they are sent in one message.
+    ecu_config& with_debounce_time(std::chrono::milliseconds _time);
 
     /// Sets service_discovery.offers_watchdog, the time an own offer has to come back after a resume.
     ecu_config& with_offers_watchdog(std::chrono::milliseconds _time);

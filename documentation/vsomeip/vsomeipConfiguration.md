@@ -729,11 +729,8 @@ The format of the traced messages, including the trace header, is described in [
         - **instance** - The id of the service instance.
         - **ttl_factor** - TTL correction factor
     - **cyclic_offer_delay** - Cycle of the OfferService messages in the main phase. The default value is `1000` ms.
-    - **offer_debounce_time** - Time which the stack collects new service offers before sending a multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms.
-    - **find_debounce_time** - Time which the stack collects new service requests before sending a multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms.
+    - **debounce_time** - Time which the stack collects new service offers and requests before sending them in one multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms. It replaces the deprecated **offer_debounce_time** and **find_debounce_time**, which are still accepted when `debounce_time` is not set; if both are set to different values, the larger one is used.
     - **max_remote_subscribers** - Maximum possible number of different remote subscribers. Additional remote subscribers will not be acknowledged. The default value is `3`.
-    - **find_initial_debounce_reps** - Number of initial debounces using find_initial_debounce_time. This can be used to modify the number of sent messages during initial part of startup (valid values: `0 - 2^8-1`). The default setting is `0`.
-    - **find_initial_debounce_time** - Time which the stack collects new service requests before they enter the repetition phase. This can be used to modify the number of sent messages during initial part of startup. The default setting is `200` ms.
     - **wait_route_netlink_notification** - Enables the tracking of the route state `on_net_interface_or_route_state_changed`. The default setting is `true`.
     - **stop_offer_watchdog_time** - (optional) - Configures the timeout for the watchdog that tracks if all boardnet services being offered have a corresponding stop offer on suspend. Enabled by default with a value of `2000` ms, if set to zero, it disables the watchdog. If the timeout is reached,
     the occurrence is logged.
