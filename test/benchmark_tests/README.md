@@ -10,7 +10,9 @@ file, You can obtain one at http://mozilla.org/MPL/2.0/.
 Micro-benchmarks built on [Google Benchmark](https://github.com/google/benchmark).
 All source files matching `**/*.cpp` in this directory are compiled into a single
 executable, `benchmark_tests_bin`. Registration happens via the `BENCHMARK()`
-macros in each file; `main.cpp` provides `BENCHMARK_MAIN()`.
+macros in each file; `main.cpp` runs them. It discards vsomeip's console
+logging, which would mix with their output, but leaves logging enabled, so that
+the benchmarks still include building the log messages.
 
 Current suites:
 
