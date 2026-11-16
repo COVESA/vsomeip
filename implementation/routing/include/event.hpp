@@ -30,7 +30,7 @@ struct debounce_filter_impl_t;
 
 class event : public std::enable_shared_from_this<event> {
 public:
-    event(boost::asio::io_context& _io, event_dispatcher& _dispatcher, bool _is_shadow, bool _is_router_event);
+    event(boost::asio::io_context& _io, event_dispatcher& _dispatcher, bool _is_router_event);
 
     service_t get_service() const;
     void set_service(service_t _service);
@@ -105,9 +105,6 @@ public:
     bool has_ref();
     bool has_ref(client_t _client, bool _is_provided);
 
-    bool is_shadow() const;
-    void set_shadow(bool _shadow);
-
     bool is_cache_placeholder() const;
     void set_cache_placeholder(bool _is_cache_place_holder);
 
@@ -167,7 +164,6 @@ private:
     // (client, is_provided) -> reference count
     std::map<std::pair<client_t, bool>, uint32_t> refs_;
 
-    std::atomic<bool> is_shadow_;
     std::atomic<bool> is_cache_placeholder_;
 
     epsilon_change_func_t epsilon_change_func_;

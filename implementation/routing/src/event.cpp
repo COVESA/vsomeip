@@ -29,11 +29,11 @@
 
 namespace vsomeip_v3 {
 
-event::event(boost::asio::io_context& _io, event_dispatcher& _dispatcher, bool _is_shadow, bool _is_router_event) :
+event::event(boost::asio::io_context& _io, event_dispatcher& _dispatcher, bool _is_router_event) :
     is_router_event_(_is_router_event), dispatcher_(_dispatcher), current_(runtime::get()->create_notification()),
     update_(runtime::get()->create_notification()), type_(event_type_e::ET_EVENT), cycle_timer_(_io),
     cycle_(std::chrono::milliseconds::zero()), change_resets_cycle_(false), is_updating_on_change_(true), is_set_(false),
-    is_provided_(false), is_shadow_(_is_shadow), is_cache_placeholder_(false),
+    is_provided_(false), is_cache_placeholder_(false),
     epsilon_change_func_(std::bind(&event::has_changed, this, std::placeholders::_1, std::placeholders::_2)),
     has_default_epsilon_change_func_(true), reliability_(reliability_type_e::RT_UNKNOWN) { }
 
@@ -391,7 +391,7 @@ bool event::prepare_update_payload(const std::shared_ptr<payload>& _payload, boo
 bool event::prepare_update_payload_unlocked(const std::shared_ptr<payload>& _payload, bool _force) {
 
     if (!_force && type_ == event_type_e::ET_FIELD && cycle_ == std::chrono::milliseconds::zero()
-        && !has_changed(current_->get_payload(), _payload) && !is_shadow_ && is_set_) {
+        && !has_changed(current_->get_payload(), _payload) && !is_router_event_ && is_set_) {
         return false;
     }
 
@@ -441,7 +441,7 @@ bool event::add_subscriber(eventgroup_t _eventgroup, const std::shared_ptr<debou
     bool ret = false;
     if (_force // remote events managed by rm_impl
         || is_provided_ // events provided by rm_proxies
-        || is_shadow_ // local events managed by rm_impl
+        || is_router_event_ // local events managed by rm_impl
         || is_cache_placeholder_) {
 
         if (_filter) {
@@ -479,7 +479,7 @@ bool event::add_subscriber(eventgroup_t _eventgroup, const std::shared_ptr<debou
     } else {
         VSOMEIP_WARNING_P << "Didn't insert client " << hex4(_client) << " to eventgroup 0x" << hex4(get_service()) << "."
                           << hex4(get_instance()) << "." << hex4(_eventgroup) << " _force: " << _force << " is_provided_: " << is_provided_
-                          << " is_shadow_: " << is_shadow_ << " is_cache_placeholder_: " << is_cache_placeholder_;
+                          << " is_router_event_: " << is_router_event_ << " is_cache_placeholder_: " << is_cache_placeholder_;
     }
     return ret;
 }
@@ -597,16 +597,6 @@ bool event::has_ref(client_t _client, bool _is_provided) {
     return its_ref != refs_.end() && its_ref->second > 0;
 }
 
-bool event::is_shadow() const {
-
-    return is_shadow_;
-}
-
-void event::set_shadow(bool _shadow) {
-
-    is_shadow_ = _shadow;
-}
-
 bool event::is_cache_placeholder() const {
 
     return is_cache_placeholder_;
@@ -619,7 +609,7 @@ void event::set_cache_placeholder(bool _is_cache_place_holder) {
 
 void event::start_cycle() {
 
-    if (!is_shadow_ && std::chrono::milliseconds::zero() != cycle_) {
+    if (!is_router_event_ && std::chrono::milliseconds::zero() != cycle_) {
         cycle_timer_.expires_after(cycle_);
         auto its_handler = std::bind(&event::update_cbk, shared_from_this(), std::placeholders::_1);
         cycle_timer_.async_wait(its_handler);
@@ -627,7 +617,7 @@ void event::start_cycle() {
 }
 
 void event::stop_cycle() {
-    if (!is_shadow_ && std::chrono::milliseconds::zero() != cycle_) {
+    if (!is_router_event_ && std::chrono::milliseconds::zero() != cycle_) {
         cycle_timer_.cancel();
     }
 }
@@ -714,7 +704,7 @@ void event::set_payload_filled(const bool value) {
     // Log only if the flag was changed, we offer the event and the event is a field.
     // The goal is to prevent spamming the traces with this log.
     const bool has_changed = old != value;
-    const bool is_internal_provider = is_provided_ != is_shadow_;
+    const bool is_internal_provider = is_provided_ != is_router_event_;
     const bool is_field = type_ == event_type_e::ET_FIELD;
     if (has_changed && is_internal_provider && is_field) {
         VSOMEIP_INFO_P << "event [" << hex4(current_->get_service()) << "." << hex4(current_->get_instance()) << "."

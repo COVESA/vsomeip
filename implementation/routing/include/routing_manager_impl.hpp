@@ -264,7 +264,7 @@ public:
     void register_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major, event_t _notifier,
                         const std::set<eventgroup_t>& _eventgroups, const event_type_e _type, reliability_type_e _reliability,
                         std::chrono::milliseconds _cycle, bool _change_resets_cycle, bool _update_on_change,
-                        epsilon_change_func_t _epsilon_change_func, bool _is_provided, bool _is_shadow, bool _is_cache_placeholder,
+                        epsilon_change_func_t _epsilon_change_func, bool _is_provided, bool _is_cache_placeholder,
                         std::scoped_lock<std::mutex> const& _lck);
 
     void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major,
@@ -273,9 +273,6 @@ public:
                           bool _is_provided);
     std::set<std::shared_ptr<eventgroupinfo>> find_eventgroups(service_t _service, instance_t _instance, major_version_t _major) const;
     void remove_eventgroup_info(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);
-    std::set<std::shared_ptr<event>> find_events(service_t _service, instance_t _instance, major_version_t _major,
-                                                 eventgroup_t _eventgroup) const;
-    std::vector<event_t> find_events(service_t _service, instance_t _instance, major_version_t _major) const;
 
     bool insert_subscription(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup, event_t _event,
                              const std::shared_ptr<debounce_filter_impl_t>& _filter, client_t _client,
@@ -395,7 +392,7 @@ private:
 
     std::shared_ptr<local_endpoint> find_routing_endpoint(client_t _client) const;
     bool send_event(client_t _client, std::shared_ptr<message> _message, bool _force) override;
-    void clear_shadow_subscriptions(void);
+    void clear_subscriptions();
     std::set<std::tuple<service_t, instance_t, major_version_t, eventgroup_t>> get_subscriptions(const client_t _client);
     bool is_subscribe_to_any_event_allowed(const vsomeip_sec_client_t* _sec_client, client_t _client, service_t _service,
                                            instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);

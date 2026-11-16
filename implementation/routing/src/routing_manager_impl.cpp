@@ -950,7 +950,7 @@ void routing_manager_impl::register_shadow_event(client_t _client, service_t _se
     std::scoped_lock lck(event_registration_mutex_);
     register_event(_client, _service, _instance, _major, _notifier, _eventgroups, _type, _reliability,
                    (_is_cyclic ? std::chrono::milliseconds(1) : std::chrono::milliseconds::zero()), false, true, nullptr, _is_provided,
-                   true, false, lck);
+                   false, lck);
 }
 
 void routing_manager_impl::unregister_shadow_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
@@ -1294,7 +1294,7 @@ uint32_t routing_manager_impl::deliver_notification(service_t _service, instance
 
                 register_event(host_->get_client(), _service, _instance, _major, its_event_id, {}, event_type_e::ET_UNKNOWN,
                                _reliable ? reliability_type_e::RT_RELIABLE : reliability_type_e::RT_UNRELIABLE,
-                               std::chrono::milliseconds::zero(), false, true, nullptr, true, true, true, lck);
+                               std::chrono::milliseconds::zero(), false, true, nullptr, true, true, lck);
 
                 its_event = find_event(_service, _instance, _major, its_event_id);
                 if (its_event) {
@@ -2370,7 +2370,7 @@ void routing_manager_impl::remove_expired_subscription(const std::shared_ptr<rem
                     has_remote_subscriber = true;
                 }
             }
-            if (!has_remote_subscriber && its_event->is_shadow()) {
+            if (!has_remote_subscriber) {
                 if (its_event->is_set()) {
                     VSOMEIP_INFO_P << "Unsetting payload for [" << hex4(its_service) << "." << hex4(its_instance) << "."
                                    << hex4(its_event->get_event()) << "]";
@@ -2613,9 +2613,9 @@ void routing_manager_impl::set_routing_state_internal(std::unique_lock<std::mute
                 remote_subscription_state_.clear();
             }
 
-            VSOMEIP_INFO_P << "Clear subscriptions to shadow events.";
-            // Remove all subscribers to shadow events
-            clear_shadow_subscriptions();
+            VSOMEIP_INFO_P << "Clear subscriptions to events.";
+            // Remove all subscribers of all events
+            clear_subscriptions();
 
             VSOMEIP_INFO_P << "Unsubscribe external eventgroups.";
             // send StopSubscribes and clear subscribed_ map
@@ -3003,9 +3003,9 @@ bool routing_manager_impl::create_placeholder_event_and_subscribe(service_t _ser
 
     if (const client_t its_local_client(find_local_provider(_service, _instance, _major)); its_local_client != VSOMEIP_ROUTING_CLIENT) {
         // received subscription for event of a service instance hosted on
-        // this node register with client id of local_client and set shadow to true
+        // this node register with client id of local_client
         register_event(its_local_client, _service, _instance, _major, _event, its_eventgroups, event_type_e::ET_UNKNOWN,
-                       reliability_type_e::RT_UNKNOWN, std::chrono::milliseconds::zero(), false, true, nullptr, false, true, true, _lck);
+                       reliability_type_e::RT_UNKNOWN, std::chrono::milliseconds::zero(), false, true, nullptr, false, true, _lck);
     } else {
         // received subscription for event of a unknown or remote service instance
         std::shared_ptr<serviceinfo> its_info = find_service(_service, _instance, _major);
@@ -3013,8 +3013,7 @@ bool routing_manager_impl::create_placeholder_event_and_subscribe(service_t _ser
             // remote service, register shadow event with client ID of subscriber
             // which should have called register_event
             register_event(_client, _service, _instance, _major, _event, its_eventgroups, event_type_e::ET_UNKNOWN,
-                           reliability_type_e::RT_UNKNOWN, std::chrono::milliseconds::zero(), false, true, nullptr, false, true, true,
-                           _lck);
+                           reliability_type_e::RT_UNKNOWN, std::chrono::milliseconds::zero(), false, true, nullptr, false, true, _lck);
         } else {
             VSOMEIP_WARNING_P << "(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << "." << hex4(_eventgroup)
                               << "." << hex4(_event) << "] received subscription for unknown service instance.";
@@ -3181,7 +3180,7 @@ void routing_manager_impl::on_ack_inbound_unsubscribe(client_t _client, service_
                         }
                     }
 
-                    if (!has_remote_subscriber && its_event->is_shadow()) {
+                    if (!has_remote_subscriber) {
                         if (its_event->is_set()) {
                             VSOMEIP_INFO_P << "Unsetting payload for [" << hex4(_service) << "." << hex4(_instance) << "."
                                            << hex4(its_event->get_event()) << "]";
@@ -3636,7 +3635,7 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                                           event_t _notifier, const std::set<eventgroup_t>& _eventgroups, const event_type_e _type,
                                           reliability_type_e _reliability, std::chrono::milliseconds _cycle, bool _change_resets_cycle,
                                           bool _update_on_change, epsilon_change_func_t _epsilon_change_func, bool _is_provided,
-                                          bool _is_shadow, bool _is_cache_placeholder, std::scoped_lock<std::mutex> const&) {
+                                          bool _is_cache_placeholder, std::scoped_lock<std::mutex> const&) {
     auto determine_event_reliability = [this, &_service, &_instance, &_major, &_notifier, &_reliability]() {
         reliability_type_e its_reliability = configuration_->get_event_reliability({_service, _instance, _major}, _notifier);
         if (its_reliability != reliability_type_e::RT_UNKNOWN) {
@@ -3659,13 +3658,6 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                     its_event->set_provided(true);
                     its_event->set_reliability(determine_event_reliability());
                 }
-                if (_is_shadow && _is_provided) {
-                    its_event->set_shadow(_is_shadow);
-                }
-                if (_client == host_->get_client() && _is_provided) {
-                    its_event->set_shadow(false);
-                    its_event->set_update_on_change(_update_on_change);
-                }
                 for (auto eg : _eventgroups) {
                     its_event->add_eventgroup(eg);
                 }
@@ -3674,8 +3666,7 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                 VSOMEIP_ERROR_P << "Event registration update failed for client " << get_client_info(_client) << " [" << hex4(_service)
                                 << "." << hex4(_instance) << "." << hex4(_notifier)
                                 << "]: event type mismatch (registered=" << hex2(static_cast<uint8_t>(its_event->get_type()))
-                                << ", requested=" << hex2(static_cast<uint8_t>(_type)) << ", provided=" << _is_provided
-                                << ", shadow=" << _is_shadow << ")";
+                                << ", requested=" << hex2(static_cast<uint8_t>(_type)) << ", provided=" << _is_provided << ")";
             }
         } else {
             // the found event was a placeholder for caching.
@@ -3687,13 +3678,6 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                                    << hex4(its_event->get_event()) << "]";
                 }
                 its_event->unset_payload(true);
-            }
-            if (_is_shadow && _is_provided) {
-                its_event->set_shadow(_is_shadow);
-            }
-            if (_client == host_->get_client() && _is_provided) {
-                its_event->set_shadow(false);
-                its_event->set_update_on_change(_update_on_change);
             }
             its_event->set_type(_type);
             its_event->set_reliability(determine_event_reliability());
@@ -3717,7 +3701,7 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
             its_event->set_update_cycle(_cycle);
         }
     } else {
-        its_event = std::make_shared<event>(io_, *this, _is_shadow, true);
+        its_event = std::make_shared<event>(io_, *this, true);
         its_event->set_service(_service);
         its_event->set_instance(_instance);
         its_event->set_event(_notifier);
@@ -3737,7 +3721,7 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
             its_event->set_eventgroups(_eventgroups);
         }
 
-        if (_is_shadow && !_epsilon_change_func) {
+        if (!_epsilon_change_func) {
             std::shared_ptr<debounce_filter_impl_t> its_debounce =
                     configuration_->get_default_debounce({_service, _instance, _major}, _notifier);
             if (its_debounce) {
@@ -3758,13 +3742,11 @@ void routing_manager_impl::register_event(client_t _client, service_t _service, 
                         make_debounce_func(std::make_shared<debounce_filter_impl_t>(static_cast<debounce_filter_t const&>(*its_debounce)));
 
             } else {
-                if (_is_shadow) {
-                    _epsilon_change_func = [](const std::shared_ptr<payload>& _old, const std::shared_ptr<payload>& _new) {
-                        (void)_old;
-                        (void)_new;
-                        return true;
-                    };
-                }
+                _epsilon_change_func = [](const std::shared_ptr<payload>& _old, const std::shared_ptr<payload>& _new) {
+                    (void)_old;
+                    (void)_new;
+                    return true;
+                };
             }
         }
 
@@ -3910,33 +3892,6 @@ void routing_manager_impl::remove_eventgroup_info(service_t _service, instance_t
     }
 }
 
-std::set<std::shared_ptr<event>> routing_manager_impl::find_events(service_t _service, instance_t _instance, major_version_t _major,
-                                                                   eventgroup_t _eventgroup) const {
-    std::scoped_lock its_lock(eventgroups_mutex_);
-
-    std::set<std::shared_ptr<event>> its_events;
-    if (const auto found = eventgroups_.find(versioned_service_instance_t{_service, _instance, _major}); found != eventgroups_.end()) {
-        if (const auto found_eventgroup = found->second.find(_eventgroup); found_eventgroup != found->second.end()) {
-            const auto its_group_events = found_eventgroup->second->get_events();
-            its_events.insert(its_group_events.begin(), its_group_events.end());
-        }
-    }
-
-    return its_events;
-}
-
-std::vector<event_t> routing_manager_impl::find_events(service_t _service, instance_t _instance, major_version_t _major) const {
-    std::vector<event_t> its_events;
-    std::scoped_lock its_lock(events_mutex_);
-    if (const auto found = events_.find(versioned_service_instance_t{_service, _instance, _major}); found != events_.end()) {
-        for (const auto& [event_id, event_ptr] : found->second) {
-            its_events.push_back(event_id);
-        }
-    }
-
-    return its_events;
-}
-
 bool routing_manager_impl::insert_subscription(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup,
                                                event_t _event, const std::shared_ptr<debounce_filter_impl_t>& _filter, client_t _client,
                                                std::scoped_lock<std::mutex> const& _lck) {
@@ -3977,14 +3932,12 @@ bool routing_manager_impl::insert_subscription(service_t _service, instance_t _i
     return is_inserted;
 }
 
-void routing_manager_impl::clear_shadow_subscriptions(void) {
+void routing_manager_impl::clear_subscriptions() {
     std::scoped_lock its_lock(events_mutex_);
 
     for (const auto& [service_instance_key, eventmap] : events_) {
         for (auto [event_id, event] : eventmap) {
-            if (event->is_shadow()) {
-                event->clear_subscribers();
-            }
+            event->clear_subscribers();
         }
     }
 }
