@@ -92,11 +92,9 @@ TEST_F(stress_service_reoffered, connection_break_vs_routing) {
     for (size_t i = 0; i < 100; ++i) {
         TEST_LOG << "Iteration " << i;
 
-        create_app(server_name_);
         start_server();
         send_field_message();
 
-        create_app(client_name_);
         start_client_app();
 
         // client requests and uses..
@@ -127,8 +125,10 @@ TEST_F(stress_service_reoffered, connection_break_vs_routing) {
         // *EXTRA* paranoia - check that client saw ON_AVAILABLE as last notification
         ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(service_instance_)));
 
-        stop_client(client_name_);
-        stop_client(server_name_);
+        client_->stop();
+        server_->stop();
+        client_->clear_records();
+        server_->clear_records();
     }
 }
 }

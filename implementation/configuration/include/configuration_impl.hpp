@@ -10,7 +10,6 @@
 #include <list>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -25,6 +24,7 @@
 #include "e2e.hpp"
 #include "routing.hpp"
 #include "service_instance_range.hpp"
+#include "service.hpp"
 #include "trace.hpp"
 #include "../../e2e_protection/include/e2exf/config.hpp"
 #include "../../security/include/policy.hpp"
@@ -35,7 +35,6 @@ namespace vsomeip_v3 {
 namespace cfg {
 
 struct client;
-struct service;
 struct servicegroup;
 struct event;
 struct eventgroup;
@@ -82,13 +81,11 @@ public:
 
     bool load(const std::string& _name);
     void load_optional();
-#ifndef VSOMEIP_DISABLE_SECURITY
     void lazy_load_security(const std::string& _client_host, policy_manager_impl& _pm) const;
     void load_security_policies(policy_manager_impl& _pm) const;
-#endif // !VSOMEIP_DISABLE_SECURITY
-    bool remote_offer_info_add(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-    bool remote_offer_info_remove(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled,
-                                  bool* _still_offered_remote);
+
+    // Check whether the given config file is valid
+    static bool check_file(const std::string& _path);
 
     const std::string& get_network() const;
 
@@ -108,14 +105,16 @@ public:
 
     std::string get_unicast_address(service_t _service, instance_t _instance) const;
 
-    uint16_t get_reliable_port(service_t _service, instance_t _instance) const;
+    uint16_t get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const;
     bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const;
-    uint16_t get_unreliable_port(service_t _service, instance_t _instance) const;
+    uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const;
 
-    void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
-                                        std::chrono::nanoseconds* _debounce_time, std::chrono::nanoseconds* _max_retention_time) const;
-    void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service, method_t _method,
-                                         std::chrono::nanoseconds* _debounce_time, std::chrono::nanoseconds* _max_retention_time) const;
+    void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, major_version_t _major,
+                                        method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                        std::chrono::nanoseconds* _max_retention_time) const;
+    void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service, major_version_t _major,
+                                         method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                         std::chrono::nanoseconds* _max_retention_time) const;
 
     bool is_someip(service_t _service, instance_t _instance) const;
 
@@ -146,11 +145,11 @@ public:
 
     std::set<std::pair<service_t, instance_t>> get_remote_services() const;
 
-    bool get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address, uint16_t& _port) const;
+    bool get_multicast(versioned_service_instance_t _si, eventgroup_t _eventgroup, std::string& _address, uint16_t& _port) const;
 
-    uint8_t get_threshold(service_t _service, instance_t _instance, eventgroup_t _eventgroup) const;
+    uint8_t get_threshold(versioned_service_instance_t _si, eventgroup_t _eventgroup) const;
 
-    void get_event_update_properties(service_t _service, instance_t _instance, event_t _event, std::chrono::milliseconds& _cycle,
+    void get_event_update_properties(versioned_service_instance_t _si, event_t _event, std::chrono::milliseconds& _cycle,
                                      bool& _change_resets_cycle, bool& _update_on_change_) const;
 
     uint32_t get_max_message_size_local() const;
@@ -158,7 +157,7 @@ public:
     uint32_t get_max_message_size_unreliable() const;
     uint32_t get_buffer_shrink_threshold() const;
 
-    bool is_offered_remote(service_t _service, instance_t _instance) const;
+    bool is_offered_remote(versioned_service_instance_t _si) const;
 
     bool log_version() const;
     /**
@@ -169,9 +168,9 @@ public:
 
     bool is_local_service(service_t _service, instance_t _instance) const;
 
-    reliability_type_e get_event_reliability(service_t _service, instance_t _instance, event_t _event) const;
+    reliability_type_e get_event_reliability(versioned_service_instance_t _si, event_t _event) const;
 
-    reliability_type_e get_service_reliability(service_t _service, instance_t _instance) const;
+    reliability_type_e get_service_reliability(versioned_service_instance_t _si) const;
 
     // Service Discovery configuration
     bool is_sd_enabled() const;
@@ -186,10 +185,7 @@ public:
     uint8_t get_sd_repetitions_max() const;
     ttl_t get_sd_ttl() const;
     int32_t get_sd_cyclic_offer_delay() const;
-    uint8_t get_sd_find_initial_debounce_reps() const;
-    uint32_t get_sd_find_initial_debounce_time() const;
-    uint32_t get_sd_offer_debounce_time() const;
-    uint32_t get_sd_find_debounce_time() const;
+    uint32_t get_sd_debounce_time() const;
     bool get_sd_wait_route_netlink_notification() const;
     uint32_t get_sd_stop_offer_watchdog_time() const override;
     uint32_t get_sd_offers_watchdog_time() const override;
@@ -220,9 +216,8 @@ public:
     ttl_map_t get_ttl_factor_offers() const;
     ttl_map_t get_ttl_factor_subscribes() const;
 
-    std::shared_ptr<debounce_filter_impl_t> get_default_debounce(service_t _service, instance_t _instance, event_t _event) const;
-    std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, service_t _service, instance_t _instance,
-                                                         event_t _event) const;
+    std::shared_ptr<debounce_filter_impl_t> get_default_debounce(versioned_service_instance_t _si, event_t _event) const;
+    std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, versioned_service_instance_t _si, event_t _event) const;
 
     endpoint_queue_limit_t get_endpoint_queue_limit(const std::string& _address, uint16_t _port) const;
     endpoint_queue_limit_t get_endpoint_queue_limit_local() const;
@@ -239,15 +234,7 @@ public:
     uint32_t get_max_tcp_restart_aborts() const;
     uint32_t get_max_tcp_connect_time() const;
 
-    bool is_protected_device(const boost::asio::ip::address& _address) const;
-    bool is_protected_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
-    bool is_secure_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const;
-
-    void set_sd_acceptance_rule(const boost::asio::ip::address& _address, port_range_t _port_range, port_type_e _type,
-                                const std::string& _path, bool _reliable, bool _enable, bool _default);
-    void set_sd_acceptance_rules(const sd_acceptance_rules_t& _rules, bool _enable);
-    sd_acceptance_rules_t get_sd_acceptance_rules();
-    void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable);
+    const sd_acceptance_rules_t& get_sd_acceptance_rules() const;
 
     bool is_secure_service(service_t _service, instance_t _instance) const;
 
@@ -343,8 +330,8 @@ private:
     void load_npdu_default_timings(const configuration_element& _element);
     void load_services(const configuration_element& _element);
     void load_service(const boost::property_tree::ptree& _tree, const std::string& _unicast_address);
-    void load_event(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    void load_eventgroup(std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
+    void load_event(service& _service, const boost::property_tree::ptree& _tree);
+    void load_eventgroup(service& _service, const boost::property_tree::ptree& _tree);
 
     void load_internal_services(const configuration_element& _element);
 
@@ -374,18 +361,15 @@ private:
     void load_acceptance_data(const boost::property_tree::ptree& _tree);
     void load_activation_file_path(std::set<std::string>& _path, const boost::property_tree::ptree& _tree);
     void load_udp_receive_buffer_size(const configuration_element& _element);
-    bool load_npdu_debounce_times_configuration(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    bool load_npdu_debounce_times_for_service(const std::shared_ptr<service>& _service, bool _is_request,
-                                              const boost::property_tree::ptree& _tree);
-    void load_someip_tp(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree);
-    void load_someip_tp_for_service(const std::shared_ptr<service>& _service, const boost::property_tree::ptree& _tree, bool _is_request);
+    bool load_npdu_debounce_times_configuration(service& _service, const boost::property_tree::ptree& _tree);
+    bool load_npdu_debounce_times_for_service(service& _service, bool _is_request, const boost::property_tree::ptree& _tree);
+    void load_someip_tp(service& _service, const boost::property_tree::ptree& _tree);
+    void load_someip_tp_for_service(service& _service, const boost::property_tree::ptree& _tree, bool _is_request);
 
     servicegroup* find_servicegroup(const std::string& _name) const;
     std::shared_ptr<client> find_client(service_instance_t _si) const;
-    std::shared_ptr<service> find_service(service_instance_t _si) const;
-    std::shared_ptr<service> find_service_unlocked(service_instance_t _si) const;
-    std::shared_ptr<service> find_service(service_t _service, const std::string& _address, uint16_t _port) const;
-    std::shared_ptr<eventgroup> find_eventgroup(service_instance_t _si, eventgroup_t _eventgroup) const;
+
+    std::shared_ptr<eventgroup> find_eventgroup(versioned_service_instance_t _si, eventgroup_t _eventgroup) const;
     bool find_port(uint16_t& _port, uint16_t _remote, bool _reliable, std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
     bool find_specific_port(uint16_t& _port, service_t _service, instance_t _instance, bool _reliable,
                             std::map<bool, std::set<uint16_t>>& _used_client_ports) const;
@@ -393,7 +377,7 @@ private:
     void set_magic_cookies_unicast_address();
 
     bool is_mandatory(const std::string& _name) const;
-    bool is_remote(const std::shared_ptr<service>& _service) const;
+    bool is_remote(const service& _service) const;
     bool is_internal_service(service_t _service, instance_t _instance) const;
     bool is_in_port_range(uint16_t _port, std::pair<uint16_t, uint16_t> _port_range) const;
 
@@ -417,8 +401,10 @@ private:
     void load_partition(const boost::property_tree::ptree& _tree);
 
 private:
-    std::mutex mutex_;
+    const service* find_service(service_instance_t _si, major_version_t _major = ANY_MAJOR) const;
+    const service* find_service(service_t _service, const std::string& _address, uint16_t _port, major_version_t _major) const;
 
+private:
     const std::string default_unicast_;
     bool is_loaded_;
     bool is_logging_loaded_;
@@ -457,13 +443,10 @@ protected:
     std::map<std::string, application_configuration> applications_;
     std::set<client_t> client_identifiers_;
 
-    mutable std::mutex services_mutex_;
-    service_instance_map<std::shared_ptr<service>> services_;
+    std::unordered_map<versioned_service_instance_t, service> services_;
 
-    std::map<std::string, // IP
-             std::map<uint16_t, // port
-                      std::map<service_t, std::shared_ptr<service>>>>
-            services_by_ip_port_;
+    // (IP, port, service, major): major versions can share a port, the interface version of a message tells them apart
+    std::map<std::tuple<std::string, uint16_t, service_t, major_version_t>, service*> services_by_ip_port_;
 
     std::set<suppress_t> suppress_events_;
     bool is_suppress_events_enabled_;
@@ -484,17 +467,15 @@ protected:
     uint8_t sd_repetitions_max_;
     ttl_t sd_ttl_;
     int32_t sd_cyclic_offer_delay_;
-    uint32_t sd_offer_debounce_time_;
-    uint32_t sd_find_debounce_time_;
-    uint8_t sd_find_initial_debounce_reps_;
-    uint32_t sd_find_initial_debounce_time_;
+    uint32_t sd_debounce_time_;
     bool sd_wait_route_netlink_notification_;
     uint32_t sd_stop_offer_watchdog_time_;
     uint32_t sd_offers_watchdog_time_;
 
     std::map<std::string, std::set<uint16_t>> magic_cookies_;
 
-    std::map<std::string, std::map<uint16_t, uint32_t>> message_sizes_;
+    // (IP, port)
+    std::map<std::pair<std::string, uint16_t>, uint32_t> message_sizes_;
     uint32_t max_configured_message_size_;
     uint32_t max_local_message_size_;
     uint32_t max_reliable_message_size_;
@@ -502,8 +483,6 @@ protected:
     uint32_t buffer_shrink_threshold_;
 
     std::shared_ptr<trace> trace_;
-
-    std::unordered_set<std::string> supported_selective_addresses;
 
     std::vector<service_instance_range> internal_service_ranges_;
 
@@ -534,10 +513,11 @@ protected:
         ET_TRACING_ENABLE,
         ET_TRACING_SD_ENABLE,
         ET_TRACING_FULL_LOGGING_THRESHOLD,
-        ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_REPS,
-        ET_SERVICE_DISCOVERY_FIND_INITIAL_DEBOUNCE_TIME,
-        ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME,
-        ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_INITIAL_DEBOUNCE_REPS,
+        ET_SERVICE_DISCOVERY_INITIAL_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_DEBOUNCE_TIME,
+        ET_SERVICE_DISCOVERY_OFFER_DEBOUNCE_TIME, // deprecated, see debounce_time
+        ET_SERVICE_DISCOVERY_FIND_DEBOUNCE_TIME, // deprecated, see debounce_time
         ET_SERVICE_DISCOVERY_TTL_FACTOR_OFFERS,
         ET_SERVICE_DISCOVERY_TTL_FACTOR_SUBSCRIPTIONS,
         ET_ENDPOINT_QUEUE_LIMITS,
@@ -585,7 +565,8 @@ protected:
 
     debounce_configuration_t debounces_;
 
-    std::map<std::string, std::map<uint16_t, endpoint_queue_limit_t>> endpoint_queue_limits_;
+    // (IP, port)
+    std::map<std::pair<std::string, uint16_t>, endpoint_queue_limit_t> endpoint_queue_limits_;
     endpoint_queue_limit_t endpoint_queue_limit_external_;
     endpoint_queue_limit_t endpoint_queue_limit_local_;
 
@@ -601,9 +582,7 @@ protected:
     uint32_t tcp_restart_aborts_max_;
     uint32_t tcp_connect_time_max_;
 
-    mutable std::mutex sd_acceptance_required_ips_mutex_;
     sd_acceptance_rules_t sd_acceptance_rules_;
-    std::set<boost::asio::ip::address> sd_acceptance_rules_active_;
 
     int udp_receive_buffer_size_;
 
@@ -625,7 +604,8 @@ protected:
 
     std::string path_;
 
-    std::map<std::string, std::map<std::string, std::map<std::string, std::string>>> plugins_additional_;
+    // (application, plugin) -> additional key/value data
+    std::map<std::pair<std::string, std::string>, std::map<std::string, std::string>> plugins_additional_;
 
     bool is_security_enabled_;
     bool is_security_external_;

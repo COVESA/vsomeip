@@ -24,7 +24,7 @@
             "name" : "client",
             "id" : "0x3490",
             "max_dispatch_time" : "1000"
-        },
+        }
     ],
     "routing" : "routingmanagerd",
     "service-discovery" :

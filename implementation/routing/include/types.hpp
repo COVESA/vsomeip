@@ -5,24 +5,29 @@
 
 #pragma once
 
+#include <forward_list>
 #include <map>
 #include <memory>
+#include <tuple>
 #include <boost/asio/ip/address.hpp>
 
 #include <vsomeip/primitive_types.hpp>
 #include <vsomeip/constants.hpp>
+
+#include "../../utility/include/common_types.hpp"
 
 namespace vsomeip_v3 {
 
 class serviceinfo;
 class endpoint_definition;
 
-typedef std::map<service_t, std::map<instance_t, std::shared_ptr<serviceinfo>>> services_t;
-typedef std::map<service_t, std::map<instance_t, std::map<major_version_t, std::shared_ptr<serviceinfo>>>> versioned_services_t;
+typedef std::map<versioned_service_instance_t, std::shared_ptr<serviceinfo>> versioned_services_t;
+
+// Offers the routing manager stub released from its pending offers (client, service, instance, major, minor), to be executed by
+// the routing manager.
+using pending_offers_to_execute_t = std::forward_list<std::tuple<client_t, service_t, instance_t, major_version_t, minor_version_t>>;
 
 class eventgroupinfo;
-
-typedef std::map<service_t, std::map<instance_t, std::map<eventgroup_t, std::shared_ptr<eventgroupinfo>>>> eventgroups_t;
 
 enum class remote_subscription_state_e : uint8_t { SUBSCRIPTION_PENDING, SUBSCRIPTION_ACKED, SUBSCRIPTION_NACKED };
 

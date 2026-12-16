@@ -10,7 +10,7 @@ set (VSOMEIP_NAME vsomeip3)
 
 set (VSOMEIP_MAJOR_VERSION 3)
 set (VSOMEIP_MINOR_VERSION 8)
-set (VSOMEIP_PATCH_VERSION 1)
+set (VSOMEIP_PATCH_VERSION 2)
 set (VSOMEIP_HOTFIX_VERSION 0)
 
 set (VSOMEIP_VERSION ${VSOMEIP_MAJOR_VERSION}.${VSOMEIP_MINOR_VERSION}.${VSOMEIP_PATCH_VERSION})
@@ -183,7 +183,7 @@ endif ()
 
 # Security / Policy handling
 if (DISABLE_SECURITY)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DVSOMEIP_DISABLE_SECURITY")
+    message(WARNING "DISABLE_SECURITY is no longer supported and is ignored, please remove this option")
 endif ()
 
 option(VSOMEIP_DISABLE_ENV_VARS "Disable vulnerable environment variables loading for security hardening" OFF)
@@ -322,10 +322,16 @@ else()
 endif()
 
 if(ANDROID_CI_BUILD)
-    set(VSOMEIP_CONFIG_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/implementation/configuration/include/android)
+    set(VSOMEIP_CONFIG_INCLUDE_DIR
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include/android
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include # for defs.hpp
+    )
 else()
     # NOTE: internal.hpp is rewritten with a bunch of build-time variables.. hence the build path
-    set(VSOMEIP_CONFIG_INCLUDE_DIR ${PROJECT_BINARY_DIR}/conf_header/)
+    set(VSOMEIP_CONFIG_INCLUDE_DIR
+        ${PROJECT_BINARY_DIR}/conf_header/
+        ${PROJECT_SOURCE_DIR}/implementation/configuration/include # for defs.hpp
+    )
 endif()
 
 # Set default include directories
@@ -453,20 +459,6 @@ if (INTERNAL_ROUTING_READY_MESSAGE)
 set (VSOMEIP_INTERNAL_ROUTING_READY_MESSAGE ${INTERNAL_ROUTING_READY_MESSAGE})
 endif ()
 
-set (VSOMEIP_IPC_PORT_WAIT_TIME 100)
-if (IPC_PORT_WAIT_TIME)
-set (VSOMEIP_IPC_PORT_WAIT_TIME ${IPC_PORT_WAIT_TIME})
-endif ()
-
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME 10000)
-if (IPC_PORT_MAX_WAIT_TIME)
-if (${IPC_PORT_MAX_WAIT_TIME} GREATER ${IPC_PORT_WAIT_TIME})
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME ${IPC_PORT_MAX_WAIT_TIME})
-else ()
-set (VSOMEIP_IPC_PORT_MAX_WAIT_TIME ${VSOMEIP_IPC_PORT_WAIT_TIME})
-endif ()
-endif ()
-
 set(DEFAULT_CONFIGURATION_FOLDER "/etc/vsomeip" CACHE PATH "Default configuration folder")
 message(STATUS "Default configuration folder: ${DEFAULT_CONFIGURATION_FOLDER}")
 
@@ -476,9 +468,6 @@ message(STATUS "Default configuration file: ${DEFAULT_CONFIGURATION_FILE}")
 message("Predefined base path: ${VSOMEIP_BASE_PATH}")
 message("Predefined unicast address: ${VSOMEIP_UNICAST_ADDRESS}")
 message("Predefined diagnosis address: ${VSOMEIP_DIAGNOSIS_ADDRESS}")
-message("Predefined wait times for internal communication (IPC):\
- ${VSOMEIP_IPC_PORT_WAIT_TIME}\
- (max=${VSOMEIP_IPC_PORT_MAX_WAIT_TIME})")
 
 ################################################################################
 # Installation

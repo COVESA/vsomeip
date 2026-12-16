@@ -10,6 +10,7 @@
 
 #include "internal.hpp"
 
+#include <filesystem>
 #include <memory>
 
 #define LOCAL_LOG TEST_LOG << "[fixture] "
@@ -61,8 +62,18 @@ void base_fake_socket_fixture::reset_configuration_cache() {
     configuration_plugin_impl::get().clear_configurations();
 }
 
+std::string base_fake_socket_fixture::config_path(std::string const& _file_name) {
+    std::filesystem::path const its_path{_file_name};
+    if (its_path.is_absolute()) {
+        return _file_name;
+    }
+    auto const its_candidate = std::filesystem::path{FAKE_SOCKET_CONFIG_DIR} / its_path;
+    std::error_code its_error;
+    return std::filesystem::exists(its_candidate, its_error) ? its_candidate.string() : _file_name;
+}
+
 void base_fake_socket_fixture::use_configuration(std::string const& file_name) {
-    ::setenv("VSOMEIP_CONFIGURATION", file_name.c_str(), 1);
+    ::setenv("VSOMEIP_CONFIGURATION", config_path(file_name).c_str(), 1);
 }
 
 void base_fake_socket_fixture::create_app(std::string const& _name) {
@@ -77,13 +88,8 @@ app* base_fake_socket_fixture::start_client(std::string const& _name) {
         LOCAL_LOG << "no app created with this name";
         return nullptr;
     }
-    socket_manager_->add(_name);
     if (!it->second->start()) {
         LOCAL_LOG << "Application: " << _name << " could not be started";
-        name_to_client_.erase(_name);
-    }
-    if (!socket_manager_->await_assignment(_name)) {
-        LOCAL_LOG << "Application: " << _name << " could not be assigned to an io_context";
         name_to_client_.erase(_name);
     }
     LOCAL_LOG << "Application: " << _name << " is considered started";
@@ -158,6 +164,19 @@ void base_fake_socket_fixture::ignore_connections(std::string const& _app_name, 
 
 void base_fake_socket_fixture::set_ignore_connections(std::string const& _app_name, bool _ignore_connections) {
     socket_manager_->set_ignore_connections(_app_name, _ignore_connections);
+}
+
+void base_fake_socket_fixture::hold_connections(boost::asio::ip::tcp::endpoint const& _ep) {
+    socket_manager_->hold_connections(_ep);
+}
+
+bool base_fake_socket_fixture::await_held_connection(boost::asio::ip::tcp::endpoint const& _ep, std::chrono::milliseconds _timeout) {
+    return socket_manager_->await_held_connection(_ep, _timeout);
+}
+
+void base_fake_socket_fixture::release_held_connections(boost::asio::ip::tcp::endpoint const& _ep,
+                                                        std::optional<boost::system::error_code> _error) {
+    socket_manager_->release_held_connections(_ep, _error);
 }
 
 [[nodiscard]] bool base_fake_socket_fixture::delay_message_processing(std::string const& _client, std::string const& _server, bool _delay,

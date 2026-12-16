@@ -26,11 +26,18 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <condition_variable>
+#include <csignal>
+#include <unistd.h>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace vsomeip_v3::testing {
 
@@ -141,7 +148,7 @@ struct test_boardnet_helper : public base_fake_socket_fixture {
     app* start_application(std::string _app_name, std::string _config) {
         auto env{"VSOMEIP_CONFIGURATION_" + _app_name};
         if (!env_vars_.count(env)) {
-            ::setenv(env.c_str(), _config.c_str(), 1);
+            ::setenv(env.c_str(), config_path(_config).c_str(), 1);
             env_vars_.insert(env);
         }
         create_app(_app_name);
@@ -332,6 +339,80 @@ TEST_F(test_boardnet_helper, local_offer_rejected_when_already_offered_remotely)
     // Only the remote provider owns it: stopping it makes the client unavailable.
     ecu_two_server_->stop_offer(service_instance_);
     ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
+}
+
+TEST_F(test_boardnet_helper, stop_offer_of_rejected_local_offer_keeps_remote_provider) {
+
+    start_all_apps();
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_two_server_->offer(boardnet_interface_);
+    ecu_one_client_->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+    ASSERT_TRUE(subscribe_to_event(ecu_one_client_));
+
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::OFFER_SERVICE_ID, socket_role::server));
+
+    ecu_one_server->stop_offer(service_instance_);
+    // Same connection, so the router has handled the STOP_OFFER once this request is answered.
+    ecu_one_server->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_server));
+
+    ecu_two_server_->send_event(offered_event_, {0x15, 0x36});
+    message_checker const expected_event{std::nullopt, service_instance_, offered_event_.event_id_,
+                                         vsomeip::message_type_e::MT_NOTIFICATION, std::vector<uint8_t>({0x15, 0x36})};
+    EXPECT_TRUE(ecu_one_client_->message_record_.wait_for(expected_event)) << ecu_one_client_->message_record_;
+    EXPECT_TRUE(await_service(ecu_one_client_));
+}
+
+TEST_F(test_boardnet_helper, rejected_local_offer_is_accepted_after_stop_offer_once_remote_is_gone) {
+
+    start_all_apps();
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_two_server_->offer(boardnet_interface_);
+    ecu_one_client_->request_service(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::OFFER_SERVICE_ID, socket_role::server));
+
+    // The rejected local offer does not take over.
+    ecu_two_server_->stop_offer(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
+
+    ecu_one_server->stop_offer(service_instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_server_name_, router_one_name_, protocol::id_e::STOP_OFFER_SERVICE_ID, socket_role::server));
+
+    ecu_one_server->offer(boardnet_interface_);
+    EXPECT_TRUE(await_service(ecu_one_client_));
+}
+
+TEST_F(test_boardnet_helper, repeated_stop_offer_reaches_the_router_once) {
+
+    start_all_apps();
+    auto record = command_record::create();
+    set_custom_command_handler(ecu_one_server_name_, router_one_name_, record->create_collector(ecu_one_server_name_), socket_role::client);
+    set_custom_command_handler(router_one_name_, ecu_one_server_name_, record->create_collector(ecu_one_server_name_), socket_role::server);
+    auto* ecu_one_server = start_application(ecu_one_server_name_, "ecu_one.json");
+    ASSERT_TRUE(successfully_registered(ecu_one_server));
+
+    ecu_one_client_->request_service(service_instance_);
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+
+    ecu_one_server->stop_offer(service_instance_);
+    ecu_one_server->stop_offer(service_instance_);
+    ecu_one_server->stop_offer(service_instance_);
+    ASSERT_TRUE(await_service(ecu_one_client_, service_availability::unavailable(service_instance_)));
+
+    // Same connection, so the earlier stop-offers have been handled once the re-offer is visible.
+    ecu_one_server->offer(boardnet_interface_);
+    ASSERT_TRUE(await_service(ecu_one_client_));
+    EXPECT_EQ(record->count(protocol::id_e::STOP_OFFER_SERVICE_ID), 1u) << *record;
 }
 
 TEST_F(test_boardnet_helper, subscription_without_own_offer) {
@@ -1390,39 +1471,17 @@ struct tcp_offers : public base_fake_socket_fixture {
     event_ids second_interface_tcp_offered_field{second_interface.instance_, second_interface.fields_[0]};
 };
 
-// Regression test for the auxiliary io_context pre-reservation bug.
-//
-// Root cause:
-//   ecu_setup::start_one() calls sm_.add(router_name_ + "_auxiliary_context_") immediately
-//   after the router is assigned, leaving a nullptr slot in the alphabetically-sorted
-//   std::map<std::string, io_context*> inside socket_manager.
-//   socket_manager::try_add() always picks the *first* nullptr entry it finds.
-//   If ECU two starts first, the map looks like:
-//
-//     "router_two"                    -> <ptr>   (assigned)
-//     "router_two_auxiliary_context_" -> nullptr (reserved — waiting for ECU two's aux context)
-//     "rrouter_one"                   -> nullptr (registered for ECU one's router)
-//
-//   When ECU one's router ("rrouter_one") creates its first socket, try_add() finds
-//   "router_two_auxiliary_context_" (nullptr) before "rrouter_one" (nullptr) because
-//   at position 1: 'o' (0x6f) < 'r' (0x72).  ECU one's io_context is mis-assigned to
-//   the auxiliary slot; await_assignment("rrouter_one") times out; ecu_one_.router_ = nullptr.
-//
-//   WHY "rrouter_one" AND NOT "router_one":
-//     "router_one" shares the prefix "router_" and then 'o' < 't', so it sorts BEFORE
-//     "router_two_auxiliary_context_" → unaffected by the bug.
-//     "rrouter_one" has 'r' at position 1 vs 'o' in "router_..." → sorts AFTER the slot
-//     → its io_context is stolen → bug is deterministically exposed.
+// Regression test: io_contexts are registered by name when created, so the start order of
+// the ECUs (and the alphabetical order of their names, "rrouter_one" vs "router_two") must
+// not influence which io_context belongs to which router.
 TEST_F(tcp_offers, auxiliary_context_slot_does_not_steal_router_io_context) {
-    // ECU two starts FIRST: router_two is assigned, then immediately pre-registers the
-    // "router_two_auxiliary_context_" nullptr slot.
+    // ECU two starts FIRST.
     ecu_two_.add_app(ecu_two_server_name_);
     ecu_two_.prepare();
     ecu_two_.start_apps();
     auto* ecu_two_server_ = ecu_two_.apps_[ecu_two_server_name_];
 
-    // ECU one starts SECOND: "rrouter_one"'s io_context arrives in try_add() and — with
-    // the bug — is stolen into "router_two_auxiliary_context_" instead.
+    // ECU one starts SECOND.
     ecu_one_.add_app(ecu_one_client_name_);
     ecu_one_.prepare();
     ecu_one_.start_apps();
@@ -1567,6 +1626,180 @@ TEST_F(length_field_too_big, length_field_too_big_udp) {
     ASSERT_TRUE(router_one_->message_record_.wait_for_last(expected_reply_udp_)) << router_one_->message_record_.to_string();
 }
 
+/**
+ * The server ECU receives a request before it suspends and answers it only later. The response belongs to the previous
+ * cycle and must not reach the client after the resume.
+ **/
+struct response_across_suspend : public base_fake_socket_fixture {
+    interface interface_tcp_{0x1234, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_udp_{0x1235};
+    method_t method_ = 0x8001;
+
+    // a single client port: after the resume the client is back on the same port, like a peer with a fixed port
+    ecu_config ecu_one_config_ = [] {
+        ecu_config cfg{boardnet::ecu_one_config};
+        cfg.client_ports_ = client_port_config{.remote_ports_ = {30501, 30599}, .client_ports_ = {30491, 30491}};
+        return cfg;
+    }();
+    ecu_config ecu_two_config_{boardnet::ecu_two_config};
+
+    ecu_setup ecu_one_{"ecu_one", ecu_one_config_, *socket_manager_};
+    ecu_setup ecu_two_{"ecu_two", ecu_two_config_.add_interface({interface_tcp_, interface_udp_}), *socket_manager_};
+
+    app* client_{};
+    app* server_{};
+
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::vector<std::shared_ptr<vsomeip::message>> requests_;
+
+    void start(interface const& _interface) {
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_one_.start_apps();
+        ecu_two_.start_apps();
+
+        client_ = ecu_one_.router_;
+        server_ = ecu_two_.router_;
+
+        server_->get_application()->register_message_handler(_interface.instance_.service_, _interface.instance_.instance_, method_,
+                                                             [this](std::shared_ptr<vsomeip::message> const& _request) {
+                                                                 std::scoped_lock lock{mtx_};
+                                                                 requests_.push_back(_request);
+                                                                 cv_.notify_all();
+                                                             });
+        server_->offer(_interface);
+        client_->request_service(_interface.instance_);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+    }
+
+    [[nodiscard]] std::shared_ptr<vsomeip::message> await_request(size_t _count) {
+        std::unique_lock lock{mtx_};
+        if (!cv_.wait_for(lock, common::scaled_timeout(std::chrono::seconds(3)), [&] { return requests_.size() >= _count; })) {
+            return nullptr;
+        }
+        return requests_[_count - 1];
+    }
+
+    void respond(std::shared_ptr<vsomeip::message> const& _request) {
+        server_->get_application()->send(vsomeip::runtime::get()->create_response(_request));
+    }
+
+    // the routing host handles the commands of an application in order, so once this is answered it handled the previous ones
+    void await_routing_host() {
+        auto done = std::make_shared<std::promise<void>>();
+        server_->get_application()->get_offered_services_async(vsomeip::offer_type_e::OT_LOCAL, [done](auto const&) { done->set_value(); });
+        ASSERT_EQ(done->get_future().wait_for(common::scaled_timeout(std::chrono::seconds(3))), std::future_status::ready);
+    }
+
+    [[nodiscard]] message response_to(std::shared_ptr<vsomeip::message> const& _request, interface const& _interface) const {
+        return message{client_session{_request->get_client(), _request->get_session()},
+                       _interface.instance_,
+                       method_,
+                       vsomeip::message_type_e::MT_RESPONSE,
+                       {}};
+    }
+
+    void suspend(interface const& _interface) {
+        server_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(_interface.instance_)));
+    }
+
+    void resume(interface const& _interface) {
+        server_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+    }
+
+    void answered_after_resume(interface const& _interface, bool _reliable) {
+        request const req{_interface.instance_, method_, vsomeip::message_type_e::MT_REQUEST, _reliable};
+
+        // 1.
+        ASSERT_NO_FATAL_FAILURE(start(_interface));
+        client_->send_request(req);
+        auto const stale = await_request(1);
+        ASSERT_TRUE(stale);
+
+        // 2.
+        ASSERT_NO_FATAL_FAILURE(suspend(_interface));
+        ASSERT_NO_FATAL_FAILURE(resume(_interface));
+
+        // 3.
+        respond(stale);
+
+        // 4.
+        client_->send_request(req);
+        auto const fresh = await_request(2);
+        ASSERT_TRUE(fresh);
+        respond(fresh);
+
+        ASSERT_TRUE(client_->message_record_.wait_for_last(response_to(fresh, _interface))) << client_->message_record_.to_string();
+        // a leaked response of 3. would have been sent before the one of 4., so it is already recorded
+        EXPECT_FALSE(client_->message_record_.wait_for_any(response_to(stale, _interface), std::chrono::milliseconds(0)))
+                << client_->message_record_.to_string();
+    }
+};
+
+TEST_F(response_across_suspend, response_sent_while_suspended_does_not_leave_after_resume_udp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends before answering it
+     * 3. the server answers while suspended -> there is no socket to send it
+     * 4. the server ECU resumes
+     * 5. the client sends another request, which the server answers
+     * -> only the response of 5. reaches the client
+     **/
+    request const req{interface_udp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false};
+
+    // 1.
+    ASSERT_NO_FATAL_FAILURE(start(interface_udp_));
+    client_->send_request(req);
+    auto const stale = await_request(1);
+    ASSERT_TRUE(stale);
+
+    // 2.
+    ASSERT_NO_FATAL_FAILURE(suspend(interface_udp_));
+
+    // 3.
+    respond(stale);
+    ASSERT_NO_FATAL_FAILURE(await_routing_host());
+
+    // 4.
+    ASSERT_NO_FATAL_FAILURE(resume(interface_udp_));
+
+    // 5.
+    client_->send_request(req);
+    auto const fresh = await_request(2);
+    ASSERT_TRUE(fresh);
+    respond(fresh);
+
+    ASSERT_TRUE(client_->message_record_.wait_for_last(response_to(fresh, interface_udp_))) << client_->message_record_.to_string();
+    // a leaked response of 3. would have been sent before the one of 5., so it is already recorded
+    EXPECT_FALSE(client_->message_record_.wait_for_any(response_to(stale, interface_udp_), std::chrono::milliseconds(0)))
+            << client_->message_record_.to_string();
+}
+
+TEST_F(response_across_suspend, request_of_previous_cycle_answered_after_resume_is_not_delivered_udp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends and resumes before answering it
+     * 3. the server answers the request of 1.
+     * 4. the client sends another request, which the server answers
+     * -> only the response of 4. reaches the client
+     **/
+    answered_after_resume(interface_udp_, false);
+}
+
+TEST_F(response_across_suspend, request_of_previous_cycle_answered_after_resume_is_not_delivered_tcp) {
+    /**
+     * 1. the client sends a request
+     * 2. the server ECU suspends and resumes before answering it
+     * 3. the server answers the request of 1.
+     * 4. the client sends another request, which the server answers
+     * -> only the response of 4. reaches the client
+     **/
+    answered_after_resume(interface_tcp_, true);
+}
+
 TEST_F(length_field_too_big, direct_consume_multicast) {
     ecu_one_.prepare();
     ecu_two_.prepare();
@@ -1586,6 +1819,323 @@ TEST_F(length_field_too_big, direct_consume_multicast) {
     auto valid_offer = construct_offer({interface_udp_.instance_, interface_udp_.events_[0]}, ecu_two_.config().unicast_ip_, 30501);
     inject_message_udp_multicast(ecu_two_.sd_endpoint(), multicast_ep_, valid_offer);
     ASSERT_TRUE(router_one_->availability_record_.wait_for_last(service_availability::available(interface_udp_.instance_)));
+}
+
+struct release_after_fire_and_forget : public base_fake_socket_fixture {
+    interface interface_tcp_{0x901a, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_udp_{0x901b, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_UNRELIABLE}}};
+    // reliable port shared with interface_tcp_: both services use the same client endpoint
+    interface interface_tcp_shared_{0x901c, {}, {{0x8002, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+
+    method_t method_ = 0x0004;
+    std::vector<unsigned char> payload_{0xca, 0xfe};
+    request request_tcp_{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, payload_};
+    request request_udp_{interface_udp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, false, payload_};
+
+    ecu_setup ecu_one_{"ecu_one", boardnet::ecu_one_config, *socket_manager_};
+    ecu_setup ecu_two_{
+            "ecu_two",
+            with_interfaces(with_interfaces(boardnet::ecu_two_config, {interface_tcp_, interface_udp_}), {interface_tcp_shared_}),
+            *socket_manager_};
+
+    [[nodiscard]] port_t provider_tcp_port(service_instance _si) const {
+        for (auto const& svc : ecu_two_.config().services_) {
+            if (svc.si_ == _si && svc.reliable_port_) {
+                return svc.reliable_port_->port_;
+            }
+        }
+        throw std::logic_error{"service has no configured reliable port"};
+    }
+    boost::asio::ip::tcp::endpoint const provider_tcp_{ecu_two_.config().unicast_ip_, provider_tcp_port(interface_tcp_.instance_)};
+
+    std::string const client_name_{"ecu_one_client"};
+    app* client_{};
+    app* server_{};
+
+    // _router_requests: the router's own app is the requester; it skips the client-side availability check
+    void start(interface const& _interface, bool _await_availability = true, bool _router_requests = false) {
+        ecu_one_.add_app(client_name_);
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_two_.start_apps();
+        ecu_one_.start_apps();
+
+        server_ = ecu_two_.router_;
+        client_ = _router_requests ? ecu_one_.router_ : ecu_one_.apps_[client_name_];
+        ASSERT_TRUE(server_ && server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+        ASSERT_TRUE(client_ && client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+        server_->offer(_interface);
+        client_->request_service(_interface.instance_);
+        if (_await_availability) {
+            ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(_interface.instance_)));
+        }
+    }
+};
+
+// The sole requester sends a REQUEST_NO_RETURN and releases the service while it is still batched.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_before_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, udp_request_delivered_before_release) {
+    start(interface_udp_);
+
+    client_->send_request(request_udp_);
+    client_->release_service(interface_udp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+// Same method twice within the retention time: two trains are pending at release.
+TEST_F(release_after_fire_and_forget, tcp_two_requests_delivered_before_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_, payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, udp_two_requests_delivered_before_release) {
+    start(interface_udp_);
+
+    client_->send_request(request_udp_);
+    client_->send_request(request_udp_);
+    client_->release_service(interface_udp_.instance_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_, payload_})) << server_->message_record_;
+}
+
+// A write is still in flight when the release arrives.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_with_write_in_flight) {
+    start(interface_tcp_);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: stop() sees a write in flight
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(client_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client));
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+}
+
+// The router's connection to the provider is still being set up when the release arrives.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_when_released_while_connecting) {
+    hold_connections(provider_tcp_);
+    start(interface_tcp_, false, true);
+    ASSERT_TRUE(await_held_connection(provider_tcp_));
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    release_held_connections(provider_tcp_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
+}
+
+TEST_F(release_after_fire_and_forget, tcp_request_discarded_when_connect_fails_while_draining) {
+    hold_connections(provider_tcp_);
+    start(interface_tcp_, false, true);
+    ASSERT_TRUE(await_held_connection(provider_tcp_));
+
+    client_->send_request(request_tcp_);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    release_held_connections(provider_tcp_, boost::asio::error::connection_refused);
+
+    EXPECT_FALSE(server_->wait_for_messages({payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// A response that arrives while the released endpoint is still draining is not forwarded.
+TEST_F(release_after_fire_and_forget, tcp_response_dropped_while_draining) {
+    start(interface_tcp_);
+
+    request const its_request{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, true, payload_};
+    std::promise<void> respond;
+    std::shared_future<void> const respond_future = respond.get_future().share();
+    server_->answer_request(its_request, [respond_future] {
+        respond_future.wait_for(std::chrono::seconds(3));
+        return std::vector<unsigned char>{0x01};
+    });
+
+    // the request is delivered, but its send_cbk is held: the drain stays open
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(its_request);
+    ASSERT_TRUE(server_->message_record_.wait_for_any(
+            message_checker{std::nullopt, interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, payload_}));
+
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(client_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    respond.set_value();
+
+    message_checker const response{std::nullopt, interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_RESPONSE,
+                                   std::vector<unsigned char>{0x01}};
+    EXPECT_FALSE(client_->message_record_.wait_for_any(response, std::chrono::milliseconds(500))) << client_->message_record_;
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client));
+}
+
+// Suspend is not a release: what is still queued is discarded right away.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_discarded_on_suspend) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_.instance_)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint would still hold it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_FALSE(server_->wait_for_messages({first.payload_, second.payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// The released service shares its endpoint with another one: the StopOffer of that one drains it.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_delivered_on_stop_offer_of_shared_endpoint) {
+    ASSERT_EQ(provider_tcp_port(interface_tcp_.instance_), provider_tcp_port(interface_tcp_shared_.instance_));
+    start(interface_tcp_, true, true);
+    server_->offer(interface_tcp_shared_);
+    client_->request_service(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_tcp_shared_.instance_)));
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    // the endpoint stays: interface_tcp_shared_ still uses it
+    client_->release_service(interface_tcp_.instance_);
+    server_->stop_offer(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_shared_.instance_)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint still holds it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+}
+
+// Same as above, but the last service on the shared endpoint goes away by TTL expiry instead of a StopOffer.
+TEST_F(release_after_fire_and_forget, tcp_queued_request_delivered_on_ttl_expiry_of_shared_endpoint) {
+    ASSERT_EQ(provider_tcp_port(interface_tcp_.instance_), provider_tcp_port(interface_tcp_shared_.instance_));
+    ecu_two_.config().service_discovery_.ttl_ = 1;
+    auto provider_sd_gate = someip_gate::create();
+    ASSERT_TRUE(set_udp_data_pipe({ecu_two_.sd_endpoint(), ecu_two_.router_name_}, udp_party::any(), provider_sd_gate->get_data_pipe()));
+    start(interface_tcp_, true, true);
+    server_->offer(interface_tcp_shared_);
+    client_->request_service(interface_tcp_shared_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_tcp_shared_.instance_)));
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: second stays queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    // the endpoint stays: interface_tcp_shared_ still uses it
+    client_->release_service(interface_tcp_.instance_);
+    // no more offers: interface_tcp_shared_ expires
+    provider_sd_gate->block(true);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(interface_tcp_shared_.instance_),
+                                                            std::chrono::seconds(5)));
+    // false once the stopped endpoint has closed the connection; a draining endpoint still holds it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_TRUE(server_->wait_for_messages({first.payload_, second.payload_})) << server_->message_record_;
+    provider_sd_gate->block(false);
+}
+
+// A suspend force-closes an endpoint that is still draining after a release.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_on_suspend) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+    request second{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x02}};
+
+    // first is delivered, but its send_cbk is held: the release leaves the endpoint draining with second queued
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    client_->send_request(second);
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    client_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    // false once the endpoint has closed the connection; a draining endpoint would still hold it
+    std::ignore = delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, false, socket_role::client);
+
+    EXPECT_FALSE(server_->wait_for_messages({first.payload_, second.payload_}, std::chrono::seconds(1))) << server_->message_record_;
+}
+
+// Stopping the routing manager force-closes an endpoint that is still draining after a release.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_on_routing_stop) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+
+    // first is delivered, but its send_cbk is held: after the release the endpoint keeps draining
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+    client_->release_service(interface_tcp_.instance_);
+    ASSERT_TRUE(wait_for_command(ecu_one_.router_name_, ecu_one_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    ecu_one_.router_->stop();
+
+    // below the 1 s drain timeout: only a force-close passes
+    EXPECT_TRUE(drop_watch.wait(std::chrono::milliseconds(500)));
+}
+
+// A draining endpoint whose send never completes is closed once the drain timeout expires.
+TEST_F(release_after_fire_and_forget, tcp_draining_endpoint_closed_after_drain_timeout) {
+    start(interface_tcp_, true, true);
+
+    request first{interface_tcp_.instance_, method_, vsomeip::message_type_e::MT_REQUEST_NO_RETURN, true, {0x01}};
+
+    // first is delivered, but its send_cbk is held: the endpoint keeps draining
+    ASSERT_TRUE(delay_boardnet_completion(ecu_one_.router_name_, ecu_two_.router_name_, true, socket_role::client));
+    client_->send_request(first);
+    ASSERT_TRUE(server_->wait_for_messages({first.payload_})) << server_->message_record_;
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    client_->release_service(interface_tcp_.instance_);
+
+    EXPECT_FALSE(drop_watch.wait(std::chrono::milliseconds(500)));
+    EXPECT_TRUE(drop_watch.wait(std::chrono::milliseconds(1500)));
+}
+
+// Control: without the release the request is delivered.
+TEST_F(release_after_fire_and_forget, tcp_request_delivered_without_release) {
+    start(interface_tcp_);
+
+    client_->send_request(request_tcp_);
+
+    EXPECT_TRUE(server_->wait_for_messages({payload_})) << server_->message_record_;
 }
 
 struct interface_manipulation : public base_fake_socket_fixture {
@@ -1632,8 +2182,8 @@ TEST_F(interface_manipulation, pending_sd_offers_are_sent) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1680,8 +2230,8 @@ TEST_F(interface_manipulation, pending_sd_offers_are_sent) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -1717,7 +2267,7 @@ TEST_F(interface_manipulation, interface_down_offering_side) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1764,7 +2314,7 @@ TEST_F(interface_manipulation, interface_down_offering_side) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -1798,7 +2348,7 @@ TEST_F(interface_manipulation, interface_down_consuming_side) {
     ecu_two_.prepare();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1845,7 +2395,7 @@ TEST_F(interface_manipulation, interface_down_consuming_side) {
             << "Received udp field while link is down" << "\nRecord: " << client->message_record_;
 
     // set network interface as up
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // expect everything
     EXPECT_TRUE(client->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(udp_field)));
@@ -1872,8 +2422,8 @@ TEST_F(interface_manipulation, routing_apps_offer_and_subscribe) {
     ecu_two_.prepare();
 
     // set network interface as down before offering
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ecu_one_.start_router();
     ecu_two_.start_router();
@@ -1890,8 +2440,8 @@ TEST_F(interface_manipulation, routing_apps_offer_and_subscribe) {
                                                                std::chrono::milliseconds(100)));
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -1931,8 +2481,8 @@ TEST_F(interface_manipulation, interface_down_after_successful_subscription) {
     router_two->availability_record_.clear();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // wait for the remote service to become unavailable to ensure related callbacks have been handled
     ASSERT_TRUE(router_two->availability_record_.wait_for_any(service_availability::unavailable(interface_.instance_)));
@@ -1945,8 +2495,8 @@ TEST_F(interface_manipulation, interface_down_after_successful_subscription) {
                                                                std::chrono::milliseconds(100)));
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -1995,8 +2545,8 @@ TEST_F(interface_manipulation, interface_down_internal_comm_still_up) {
     router_two->availability_record_.clear();
 
     // set network interface as down
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::DOWN);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // wait for the remote service to become unavailable to ensure related callbacks have been handled
     ASSERT_TRUE(router_two->availability_record_.wait_for_any(service_availability::unavailable(interface_.instance_)));
@@ -2013,8 +2563,8 @@ TEST_F(interface_manipulation, interface_down_internal_comm_still_up) {
             << client->availability_record_.to_string();
 
     // set network interface as up
-    ASSERT_TRUE(ecu_one_.set_routing(fake_netlink_connector::state_e::UP));
-    ASSERT_TRUE(ecu_two_.set_routing(fake_netlink_connector::state_e::UP));
+    ecu_one_.set_routing(fake_netlink_connector::state_e::UP);
+    ecu_two_.set_routing(fake_netlink_connector::state_e::UP);
 
     // check for successful subscription
     EXPECT_TRUE(router_two->subscription_record_.wait_for_any(
@@ -2523,6 +3073,189 @@ TEST_F(offer_endpoint_readiness, reliable_request_is_delivered_when_only_udp_is_
 }
 
 // ecu_three's routing manager reuses ecu_one's client id — the SIP_RPC_701 violation seen in the field.
+// After a resume, the offers watchdog terminates the routing manager when none of its own
+// offers comes back. It must keep doing so whenever an offer is due, but not when there is nothing to
+// offer. An abort kills this whole in-process boardnet, so a must-not-abort test fails by crashing; the
+// final re-offer in each of them proves the routing manager is still alive and announcing.
+struct offer_watchdog : public offer_endpoint_readiness {
+    static constexpr std::chrono::milliseconds watchdog_time_{1000};
+
+
+    void start_apps(std::chrono::milliseconds _initial_delay = std::chrono::milliseconds::zero()) {
+        initial_delay_ = _initial_delay;
+        auto const its_delay = static_cast<uint32_t>(_initial_delay.count());
+        provider_ecu_.config().with_offers_watchdog(watchdog_time_).with_initial_delay(its_delay, its_delay);
+        provider_ecu_.add_guest({"provider", std::nullopt});
+        consumer_ecu_.add_guest({"consumer", std::nullopt});
+
+        provider_ecu_.prepare();
+        consumer_ecu_.prepare();
+
+        provider_ecu_.start_apps();
+        consumer_ecu_.start_apps();
+
+        provider_ = provider_ecu_.apps_["provider"];
+        consumer_ = consumer_ecu_.apps_["consumer"];
+        ASSERT_NE(provider_, nullptr);
+        ASSERT_NE(consumer_, nullptr);
+    }
+
+    void set_routing_state(vsomeip::routing_state_e _state) { provider_ecu_.router_->set_routing_state(_state); }
+
+    [[nodiscard]] bool consumer_sees(service_instance const& _si, bool _available, std::chrono::milliseconds _timeout) {
+        auto const its_state = _available ? service_availability::available(_si) : service_availability::unavailable(_si);
+        return consumer_->availability_record_.wait_for_last(its_state, _timeout);
+    }
+
+    // The provider ECU's router app only sees the service once the routing manager took over the offer.
+    [[nodiscard]] bool router_has_offer(service_instance const& _si) {
+        provider_ecu_.router_->request_service(_si);
+        return provider_ecu_.router_->availability_record_.wait_for_last(service_availability::available(_si),
+                                                                         common::scaled_timeout(std::chrono::seconds(5)));
+    }
+
+    // The watchdog only counts from the end of the initial wait phase; VSOMEIP_TERMINATE then waits 2 s
+    // before aborting. One more second of slack.
+    [[nodiscard]] std::chrono::milliseconds terminate_window() const {
+        return common::scaled_timeout(initial_delay_ + watchdog_time_ + std::chrono::seconds(3));
+    }
+
+    std::chrono::milliseconds initial_delay_{0};
+};
+
+// 1. the UDP+TCP service only gets its UDP endpoint, SD never announces it
+// 2. suspend + resume arms the watchdog, no own offer can come back
+TEST_F(offer_watchdog, a_udp_tcp_service_missing_its_tcp_endpoint_does_not_trip_it) {
+    start_apps();
+    fail_on_tcp_port_bind(provider_tcp_port(udp_tcp_service.instance_), true);
+    consumer_->request_service(udp_tcp_service.instance_);
+    provider_->offer(udp_tcp_service);
+    ASSERT_FALSE(consumer_sees(udp_tcp_service.instance_, true, std::chrono::seconds(1))) << "the UDP-only offer was announced";
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    EXPECT_FALSE(consumer_sees(udp_tcp_service.instance_, true, terminate_window()));
+
+    fail_on_tcp_port_bind(provider_tcp_port(udp_tcp_service.instance_), false);
+    provider_->stop_offer(udp_tcp_service.instance_);
+    provider_->offer(udp_tcp_service);
+    EXPECT_TRUE(consumer_sees(udp_tcp_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// 1. suspend, the consumer loses the service
+// 2. resume arms the watchdog, the offer waits for the end of the 1.5 s initial wait phase
+// 3. the service is stopped before that, nothing is due anymore
+TEST_F(offer_watchdog, stopping_the_only_offer_before_it_is_sent_does_not_trip_it) {
+    start_apps(std::chrono::milliseconds(1500));
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    provider_->stop_offer(udp_only_service.instance_);
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, true, terminate_window())) << "the offer went out before it was stopped";
+
+    provider_->offer(udp_only_service);
+    EXPECT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// The first offer after the resume only leaves once the initial wait phase, longer than the watchdog time, ended.
+TEST_F(offer_watchdog, an_initial_wait_phase_longer_than_the_watchdog_time_does_not_trip_it) {
+    start_apps(watchdog_time_ * 3 / 2);
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, false, terminate_window()));
+}
+
+// 1. the routing manager starts suspended by configuration, the provider offers while it is suspended
+// 2. a redundant suspend (no state change), then the first resume arms the watchdog
+// 3. the service is stopped before its first offer leaves, nothing is due anymore
+TEST_F(offer_watchdog, stopping_the_only_offer_right_after_the_first_resume_from_initial_suspend_does_not_trip_it) {
+    provider_ecu_.config().with_initial_state_suspended();
+    start_apps(std::chrono::milliseconds(1500));
+    consumer_->request_service(udp_only_service.instance_);
+    provider_->offer(udp_only_service);
+    ASSERT_FALSE(consumer_sees(udp_only_service.instance_, true, std::chrono::seconds(1))) << "announced while suspended";
+
+    set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    provider_->stop_offer(udp_only_service.instance_);
+    EXPECT_FALSE(consumer_sees(udp_only_service.instance_, true, terminate_window())) << "the offer went out before it was stopped";
+
+    provider_->offer(udp_only_service);
+    EXPECT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(8))));
+}
+
+// The death statement runs in a forked child; the parent starts nothing, so it is still single-threaded at the fork.
+struct offer_watchdog_DeathTest : public offer_watchdog {
+    // The abort is expected: SIGKILL ends the child without a core and without exit-time cleanup, which valgrind
+    // runs on one thread after stopping the others, and which can then block on a stdio lock one of them held.
+    static void kill_on_abort() {
+        struct sigaction its_action { };
+        its_action.sa_handler = [](int) { ::raise(SIGKILL); };
+        ::sigaction(SIGABRT, &its_action, nullptr);
+    }
+};
+
+// 1. the SD socket holds everything it is handed, before any offer exists: no send of an offer can still complete
+//    after the resume and count as one that came back
+// 2. the provider offers a service, the routing manager takes it over, it never leaves
+// 3. suspend + resume: the offer is due, but never comes back -> the routing manager terminates
+// SD treats an offer it never sends exactly like one that never comes back.
+TEST_F(offer_watchdog_DeathTest, an_offer_that_never_comes_back_terminates_the_routing_manager) {
+    EXPECT_EXIT(
+            {
+                kill_on_abort();
+                start_apps();
+                ASSERT_TRUE(delay_boardnet_sending(provider_ecu_.sd_endpoint(), true));
+                consumer_->request_service(udp_only_service.instance_);
+                provider_->offer(udp_only_service);
+                ASSERT_TRUE(router_has_offer(udp_only_service.instance_)) << "the routing manager never got the offer";
+                ASSERT_FALSE(consumer_sees(udp_only_service.instance_, true, std::chrono::seconds(1))) << "the offer left the SD socket";
+
+                set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+                set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+                // Only the abort may end this statement early.
+                std::this_thread::sleep_for(terminate_window());
+            },
+            ::testing::KilledBySignal(SIGKILL), "TERMINATING DUE TO 'No offer was received after resume'");
+}
+
+// 1. the provider's router never joins the SD multicast group: its own offers reach the consumer, but never
+//    come back to itself
+// 2. suspend + resume: the offer leaves, the consumer sees the service again
+// 3. the service is stopped before the watchdog expires: nothing is due anymore, but an offer left and never came
+//    back -> the routing manager terminates
+TEST_F(offer_watchdog_DeathTest, an_offer_that_left_but_never_came_back_terminates_even_if_stopped_since) {
+    EXPECT_EXIT(
+            {
+                kill_on_abort();
+                ignore_router_all_multicast_joins(provider_ecu_.router_name_, true);
+                start_apps();
+                consumer_->request_service(udp_only_service.instance_);
+                provider_->offer(udp_only_service);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))));
+
+                set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, false, common::scaled_timeout(std::chrono::seconds(5))));
+                set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+                ASSERT_TRUE(consumer_sees(udp_only_service.instance_, true, common::scaled_timeout(std::chrono::seconds(5))))
+                        << "the offer did not leave";
+                provider_->stop_offer(udp_only_service.instance_);
+                // Only the abort may end this statement early.
+                std::this_thread::sleep_for(terminate_window());
+            },
+            ::testing::KilledBySignal(SIGKILL), "TERMINATING DUE TO 'No offer was received after resume'");
+}
+
 inline ecu_config colliding_consumer_config() {
     ecu_config cfg{boardnet::ecu_three_config};
     cfg.apps_ = {application_config{"router_three", 0x6310}};
@@ -2671,6 +3404,68 @@ struct test_boardnet : public base_fake_socket_fixture {
     boost::asio::ip::udp::endpoint const multicast_ep_{boost::asio::ip::make_address("224.224.224.0"), 30490};
 };
 
+TEST_F(test_boardnet, start_as_suspended_no_offers) {
+    /// verify that while starting-as-suspended, no offers are sent out
+
+    provider_ecu_.config().with_initial_state_suspended();
+    start_apps();
+    consumer_->request_service(interface_.instance_);
+
+    auto const available = service_availability::available(interface_.instance_);
+    auto const observation_time = common::scaled_timeout(std::chrono::milliseconds(100));
+
+    provider_->offer(interface_.instance_);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time)) << "Service became available while suspended";
+
+    provider_->stop_offer(interface_.instance_);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time))
+            << "Service became available after stop-offer while suspended";
+
+    // Resuming must not resurrect the offer that was stopped during suspension.
+    provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_FALSE(consumer_->availability_record_.wait_for_last(available, observation_time))
+            << "Stopped service became available on resume";
+
+    provider_->offer(interface_.instance_);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(available));
+}
+
+TEST_F(test_boardnet, start_as_suspended_no_traffic) {
+    /// verify that while starting-as-suspended, no SD traffic goes out
+
+    provider_ecu_.config().with_initial_state_suspended();
+    auto gate = someip_gate::create();
+    ASSERT_TRUE(set_udp_data_pipe({provider_ecu_.sd_endpoint(), provider_ecu_.router_name_}, udp_party::any(), gate->get_data_pipe()));
+    gate->block_at(someip_gate::sd_predicate{[](std::shared_ptr<sd::message_impl> const& msg) {
+        for (auto const& e : msg->get_entries()) {
+            TEST_LOG << "SD entry: type=" << static_cast<int>(e->get_type()) << ", service=0x" << std::hex << e->get_service()
+                     << ", instance=0x" << e->get_instance() << ", major=" << static_cast<unsigned>(e->get_major_version());
+        }
+        return !msg->get_entries().empty();
+    }});
+
+    start_apps();
+    consumer_->request_service(interface_.instance_);
+
+    auto const available = service_availability::available(interface_.instance_);
+    auto const observation_time = common::scaled_timeout(std::chrono::milliseconds(100));
+
+    provider_->offer(interface_.instance_);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent while suspended";
+
+    provider_->stop_offer(interface_.instance_);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent after stop-offer while suspended";
+
+    // Resuming must not resurrect the offer that was stopped during suspension.
+    provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+    ASSERT_FALSE(gate->wait_for_blocked(observation_time)) << "SD traffic was sent for the stopped service on resume";
+
+    provider_->offer(interface_.instance_);
+    ASSERT_TRUE(gate->wait_for_blocked()) << "No SD traffic was sent after re-offering on resume";
+    gate->block(false);
+    ASSERT_TRUE(consumer_->availability_record_.wait_for_last(available));
+}
+
 TEST_F(test_boardnet, regression_test_to_avoid_udp_client_restart_loops) {
     // This test checks for a regression where vsomeip would be stuck in an availability loop when
     // an UDP endpoint would receive a connection refused error.
@@ -2700,7 +3495,7 @@ TEST_F(test_boardnet, regression_test_to_avoid_udp_client_restart_loops) {
 
     consumer_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     // this request is not expected to reach the provider. Instead due to the settings above it is expected that the udp client endpoint
     // receives an error.
@@ -2733,7 +3528,7 @@ TEST_F(test_boardnet, udp_connection_refused_recv) {
     // paranoia check: The gate works and we see only a single offer -> nothing in the pipe right now
     ASSERT_TRUE(gate->wait_for_blocked(std::chrono::seconds(30)));
     // blocking multicast is not enough, also the unicast messages must be blocked
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     consumer_->availability_record_.clear();
 
@@ -2770,7 +3565,7 @@ TEST_F(test_boardnet, udp_connection_refused_send) {
     // paranoia check: The gate works and we see only a single offer -> nothing in the pipe right now
     ASSERT_TRUE(gate->wait_for_blocked(std::chrono::seconds(30)));
     // blocking multicast is not enough, also the unicast messages must be blocked
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN)); // now no udp message should reach the provider_ecu
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN); // now no udp message should reach the provider_ecu
 
     consumer_->availability_record_.clear();
 

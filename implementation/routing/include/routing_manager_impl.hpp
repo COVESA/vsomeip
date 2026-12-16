@@ -30,7 +30,6 @@
 #include "event.hpp"
 #include "types.hpp"
 #include "event_dispatcher.hpp"
-#include "local_offering_table.hpp"
 #include "serviceinfo.hpp"
 
 #include "../../endpoints/include/abstract_netlink_connector.hpp"
@@ -93,8 +92,6 @@ public:
     void on_outbound_unsubscribe(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
                                  eventgroup_t _eventgroup, event_t _event);
 
-    bool send_notification(client_t _client, std::shared_ptr<message> _message, bool _force);
-
     bool send(client_t _client, const byte_t* _data, uint32_t _size, instance_t _instance, bool _reliable,
               client_t _bound_client = VSOMEIP_ROUTING_CLIENT, const vsomeip_sec_client_t* _sec_client = nullptr, uint8_t _status_check = 0,
               bool _sent_from_remote = false, bool _force = true);
@@ -102,8 +99,6 @@ public:
     bool send_to(const client_t _client, const std::shared_ptr<endpoint_definition>& _target, std::shared_ptr<message> _message);
 
     bool send_to(const std::shared_ptr<endpoint_definition>& _target, const byte_t* _data, uint32_t _size, instance_t _instance);
-
-    bool send_via_sd(const std::shared_ptr<endpoint_definition>& _target, const byte_t* _data, uint32_t _size, uint16_t _sd_port);
 
     void register_shadow_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major, event_t _notifier,
                                const std::set<eventgroup_t>& _eventgroups, event_type_e _type, reliability_type_e _reliability,
@@ -127,10 +122,7 @@ public:
     void remove_local(client_t _client);
 
     void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                        minor_version_t _minor, bool _call_stub);
-    void on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
-
-    void on_pong(client_t _client);
+                                        minor_version_t _minor);
 
     void on_ack_outbound_subscribe_with_multicast(service_t _service, instance_t _instance, major_version_t _major,
                                                   const boost::asio::ip::address& _sender, const boost::asio::ip::address& _address,
@@ -149,9 +141,6 @@ public:
     void on_notification(client_t _client, service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data,
                          length_t _size, bool _notify_one);
 
-    bool offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-    bool stop_offer_service_remotely(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled);
-
     // interface "service_discovery_host"
     versioned_services_t get_offered_services() const;
     std::shared_ptr<serviceinfo> get_offered_service(service_t _service, instance_t _instance, major_version_t _major) const;
@@ -163,7 +152,7 @@ public:
                                                    ttl_t _ttl, const boost::asio::ip::address& _reliable_address, uint16_t _reliable_port,
                                                    const boost::asio::ip::address& _unreliable_address, uint16_t _unreliable_port);
     void del_routing_info(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable, bool _has_unreliable,
-                          bool _trigger_availability, std::optional<disconnect_reason_e> _reason = std::nullopt);
+                          bool _trigger_availability, std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false);
     /// @return false if the routing info is currently being modified and the check must be retried.
     bool update_routing_info(std::chrono::milliseconds _elapsed);
     bool has_remote_routing_info(service_t _service, instance_t _instance, major_version_t _major) const;
@@ -181,7 +170,6 @@ public:
 
     std::chrono::steady_clock::time_point expire_subscriptions(bool _force);
 
-    void register_client_error_handler(client_t _client, const std::shared_ptr<local_endpoint>& _endpoint);
     void cleanup_client(client_t _client);
     std::shared_ptr<endpoint_manager_impl> get_endpoint_manager() const;
 
@@ -207,6 +195,11 @@ public:
     void register_routing_state_handler(const routing_state_handler_t& _handler);
     void sd_acceptance_enabled(const boost::asio::ip::address& _address, const port_range_t& _range, bool _reliable);
 
+    // SD acceptance rules, without effect if service discovery is disabled
+    void set_sd_acceptance_rule(const boost::asio::ip::address& _address, const std::string& _path, bool _reliable, bool _enable) const;
+    void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) const;
+    configuration::sd_acceptance_rules_t get_sd_acceptance_rules() const;
+
 private:
     /// An expired remote offer, with the remote port it was reachable through and the client endpoints it was used by.
     struct expired_offer_t {
@@ -220,7 +213,7 @@ private:
     // Callers hold remote_routing_info_mutex_.
     void del_routing_info_unlocked(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
                                    bool _has_unreliable, bool _trigger_availability,
-                                   std::optional<disconnect_reason_e> _reason = std::nullopt);
+                                   std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false);
     void expire_subscriptions_unlocked(const boost::asio::ip::address& _address, const port_range_t& _range, bool _reliable);
     [[nodiscard]] expired_offers_t expire_services_unlocked(const boost::asio::ip::address& _address, const port_range_t& _range,
                                                             bool _reliable);
@@ -228,18 +221,17 @@ private:
     void forget_expired_offers(const expired_offers_t& _expired_offers, const boost::asio::ip::address& _address,
                                const port_range_t& _range, bool _reliable) const;
 
+    bool offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
+    // Executes the offers the stub released from its pending offers. Expects mutex_ to be held and offerings_mutex_ released:
+    // offer_service_unlocked() locks the latter again.
+    void execute_pending_offers_unlocked(pending_offers_to_execute_t const& _offers);
+
 public:
-    void on_resend_provided_events_response(pending_remote_offer_id_t _id);
-    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major);
-    std::set<client_t> find_local_clients(service_t _service, instance_t _instance, major_version_t _major);
+    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const;
 
-    void on_register_application(client_t _client, const boost::asio::ip::address& _address, port_t _port);
-
-#ifndef VSOMEIP_DISABLE_SECURITY
     bool update_security_policy_configuration(uid_t _uid, gid_t _gid, const std::shared_ptr<policy>& _policy,
                                               const std::shared_ptr<payload>& _payload, const security_update_handler_t& _handler);
     bool remove_security_policy_configuration(uid_t _uid, gid_t _gid, const security_update_handler_t& _handler);
-#endif
 
     void lazy_load(std::string_view _client_host);
 
@@ -249,16 +241,11 @@ public:
 
     std::vector<versioned_service_instance_t> get_requested_services(client_t _client) const;
 
-    bool has_client_requested(client_t _client, service_t _service, instance_t _instance);
+    bool has_client_requested(client_t _client, service_t _service, instance_t _instance) const;
 
     std::set<client_t> collect_requesters(service_t _service, instance_t _instance, major_version_t _major);
 
     bool is_external_routing_ready() const;
-
-    bool handle_service_rerequest(client_t _client, service_t _service, instance_t _instance, major_version_t _major);
-
-    void remove_pending_requests(pending_request_removal_type_e _removal_type, client_t _client, service_t _service = ANY_SERVICE,
-                                 instance_t _instance = ANY_INSTANCE);
 
     std::shared_ptr<policy_manager_impl> get_policy_manager() const override;
     std::shared_ptr<security> get_security() const override;
@@ -277,18 +264,15 @@ public:
     void register_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major, event_t _notifier,
                         const std::set<eventgroup_t>& _eventgroups, const event_type_e _type, reliability_type_e _reliability,
                         std::chrono::milliseconds _cycle, bool _change_resets_cycle, bool _update_on_change,
-                        epsilon_change_func_t _epsilon_change_func, bool _is_provided, bool _is_shadow, bool _is_cache_placeholder,
+                        epsilon_change_func_t _epsilon_change_func, bool _is_provided, bool _is_cache_placeholder,
                         std::scoped_lock<std::mutex> const& _lck);
 
-    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major);
-    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);
+    void unset_all_eventpayloads(service_t _service, instance_t _instance, major_version_t _major,
+                                 eventgroup_t _eventgroup = ANY_EVENTGROUP);
     void unregister_event(client_t _client, service_t _service, instance_t _instance, major_version_t _major, event_t _event,
                           bool _is_provided);
     std::set<std::shared_ptr<eventgroupinfo>> find_eventgroups(service_t _service, instance_t _instance, major_version_t _major) const;
     void remove_eventgroup_info(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);
-    std::set<std::shared_ptr<event>> find_events(service_t _service, instance_t _instance, major_version_t _major,
-                                                 eventgroup_t _eventgroup) const;
-    std::vector<event_t> find_events(service_t _service, instance_t _instance, major_version_t _major) const;
 
     bool insert_subscription(service_t _service, instance_t _instance, major_version_t _major, eventgroup_t _eventgroup, event_t _event,
                              const std::shared_ptr<debounce_filter_impl_t>& _filter, client_t _client,
@@ -298,8 +282,6 @@ public:
                                   eventgroup_t _eventgroup, event_t _event) const;
 
 private:
-    client_t find_local_provider(service_t _service, instance_t _instance, major_version_t _major,
-                                 std::scoped_lock<std::mutex> const& _service_state_lock);
     // Assumes mutex_ is already held by the caller, passed via `_lock`
     void set_routing_state_internal(std::unique_lock<std::mutex>& _lock, routing_state_internal_e _routing_state);
 
@@ -319,24 +301,23 @@ private:
 
     [[nodiscard]] std::string get_client_info(client_t _client) const;
 
-    bool deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data, length_t _length,
-                              bool _reliable, client_t _bound_client, const vsomeip_sec_client_t* _sec_client, uint8_t _status_check = 0,
-                              bool _is_from_remote = false);
+    uint32_t deliver_notification(service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data, length_t _length,
+                                  bool _reliable, client_t _bound_client, const vsomeip_sec_client_t* _sec_client,
+                                  uint8_t _status_check = 0, bool _is_from_remote = false);
 
     bool send_local(std::shared_ptr<local_endpoint>& _target, client_t _client, const byte_t* _data, uint32_t _size, instance_t _instance,
                     bool _reliable, protocol::id_e _command, uint8_t _status_check, client_t _sender) const;
 
     bool is_suppress_event(service_t _service, instance_t _instance, event_t _event) const;
 
-    void init_service_info(service_t _service, instance_t _instance, major_version_t _major, bool _is_local_service);
+    void init_server_endpoints(service_t _service, instance_t _instance, major_version_t _major);
 
     std::shared_ptr<boardnet_endpoint> create_remote_client(service_t _service, instance_t _instance, bool _reliable, client_t _client);
 
     std::set<eventgroup_t> get_subscribed_eventgroups(service_t _service, instance_t _instance, major_version_t _major);
 
-    void clear_targets_and_pending_sub_from_eventgroups(service_t _service, instance_t _instance, major_version_t _major);
-
-    return_code_e check_error(const byte_t* _data, length_t _size, instance_t _instance) const;
+    return_code_e check_error(const byte_t* _data, length_t _size, instance_t _instance, const boost::asio::ip::address& _remote_address,
+                              port_t _remote_port, bool _is_multicast) const;
 
     void version_log_timer_cbk(boost::system::error_code const& _error);
 
@@ -344,9 +325,6 @@ private:
                                      std::uint64_t _generation);
 
     void restart_network_state_log_timer();
-
-    bool handle_local_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                    minor_version_t _minor);
 
     void send_subscribe(client_t _client, service_t _service, instance_t _instance, eventgroup_t _eventgroup, major_version_t _major,
                         event_t _event, const std::shared_ptr<debounce_filter_impl_t>& _filter);
@@ -363,6 +341,17 @@ private:
     bool has_requester_unlocked(service_t _service, instance_t _instance, major_version_t _major, minor_version_t _minor);
 
     bool is_requester(client_t _client, service_t _service, instance_t _instance);
+
+    using requested_services_t = std::map<versioned_service_instance_t, std::map<minor_version_t, std::set<client_t>>>;
+
+    // requested_services_mutex_ must be held
+    bool is_service_requested_unlocked(service_t _service) const;
+    // requested_services_mutex_ must be held; contiguous run of all majors requested for (_service, _instance)
+    std::pair<requested_services_t::const_iterator, requested_services_t::const_iterator>
+    requested_instance_range_unlocked(service_t _service, instance_t _instance) const;
+    // services_mutex_ must be held; contiguous run of all majors of (_service, _instance)
+    std::pair<versioned_services_t::const_iterator, versioned_services_t::const_iterator>
+    service_instance_range_unlocked(service_t _service, instance_t _instance) const;
 
     void call_sd_endpoint_connected(const boost::system::error_code& _error, service_t _service, instance_t _instance,
                                     major_version_t _major, const std::shared_ptr<boardnet_endpoint>& _endpoint,
@@ -391,9 +380,6 @@ private:
 
     void cleanup_server_endpoint(service_t _service, const std::shared_ptr<boardnet_endpoint>& _endpoint);
 
-    pending_remote_offer_id_t pending_remote_offer_add(service_t _service, instance_t _instance);
-    std::pair<service_t, instance_t> pending_remote_offer_remove(pending_remote_offer_id_t _id);
-
     bool insert_event_statistics(service_t _service, instance_t _instance, method_t _method, length_t _length, uint32_t _forwarded);
     void print_event_statistics(boost::system::error_code const& _error);
 
@@ -404,12 +390,9 @@ private:
 
     bool has_subscribed_eventgroup(service_t _service, instance_t _instance, major_version_t _major) const;
 
-    void remove_pending_requests_unlocked(pending_request_removal_type_e _removal_type, client_t _client, service_t _service = ANY_SERVICE,
-                                          instance_t _instance = ANY_INSTANCE);
-
     std::shared_ptr<local_endpoint> find_routing_endpoint(client_t _client) const;
     bool send_event(client_t _client, std::shared_ptr<message> _message, bool _force) override;
-    void clear_shadow_subscriptions(void);
+    void clear_subscriptions();
     std::set<std::tuple<service_t, instance_t, major_version_t, eventgroup_t>> get_subscriptions(const client_t _client);
     bool is_subscribe_to_any_event_allowed(const vsomeip_sec_client_t* _sec_client, client_t _client, service_t _service,
                                            instance_t _instance, major_version_t _major, eventgroup_t _eventgroup);
@@ -465,7 +448,7 @@ private:
     std::shared_ptr<sd::service_discovery> discovery_;
 
     mutable std::mutex requested_services_mutex_;
-    std::map<service_t, std::map<instance_t, std::map<major_version_t, std::map<minor_version_t, std::set<client_t>>>>> requested_services_;
+    requested_services_t requested_services_;
 
     std::shared_ptr<serviceinfo> sd_info_;
 
@@ -486,18 +469,6 @@ private:
     // TODO: use _mutex instead
     std::atomic<routing_state_internal_e> routing_state_;
 
-    mutable std::mutex services_state_mutex_;
-    local_offering_table local_services_table_;
-
-    // map to store pending offers.
-    // 1st client id in tuple: client id of new offering application
-    // 2nd client id in tuple: client id of previously/stored offering application
-    versioned_service_instance_map<std::tuple<minor_version_t, client_t, client_t>> pending_offers_;
-    // map to store pending requests
-    // 1st client id corresponds to the id of the offering application
-    // 2nd set of client id corresponds to the ids of the requesting applications
-    versioned_service_instance_map<std::pair<client_t, std::set<client_t>>> pending_requests_;
-
     std::mutex remote_subscription_state_mutex_;
     std::map<std::tuple<service_t, instance_t, major_version_t, eventgroup_t, client_t>, subscription_state_e> remote_subscription_state_;
 
@@ -514,10 +485,6 @@ private:
 
     routing_ready_handler_t routing_ready_handler_;
     routing_state_handler_t routing_state_handler_;
-
-    std::mutex pending_remote_offers_mutex_;
-    pending_remote_offer_id_t pending_remote_offer_id_;
-    std::map<pending_remote_offer_id_t, std::pair<service_t, instance_t>> pending_remote_offers_;
 
     std::mutex last_resume_mutex_;
     std::chrono::steady_clock::time_point last_resume_;

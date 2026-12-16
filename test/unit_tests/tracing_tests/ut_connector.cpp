@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -25,7 +26,9 @@
 #include "../../../implementation/tracing/include/channel_impl.hpp"
 #include "../../../implementation/tracing/include/defines.hpp"
 #include "../../../implementation/tracing/include/enumeration_types.hpp"
+#include "../../../implementation/tracing/include/header.hpp"
 #include "../../../implementation/configuration/include/trace.hpp"
+#include "../../../implementation/endpoints/include/endpoint_definition.hpp"
 #include "../../../implementation/logger/include/logger_impl.hpp"
 
 #ifdef USE_DLT
@@ -79,7 +82,7 @@ using ::testing::Not;
 
 using peer = vsomeip_v3::trace::connector_impl_test_peer;
 
-constexpr uint16_t trace_header_size = 10; // VSOMEIP_TRACE_HEADER_SIZE
+constexpr uint16_t trace_header_size = VSOMEIP_TRACE_HEADER_SIZE;
 const std::string default_channel_id{"TC"}; // VSOMEIP_TC_DEFAULT_CHANNEL_ID
 
 // RAII helper that redirects std::cout into an in-memory buffer for the
@@ -254,6 +257,39 @@ protected:
     }
 
     std::shared_ptr<vsomeip_v3::trace::connector_impl> connector_;
+};
+
+std::string to_hex(const vsomeip_v3::trace::header& _header) {
+    std::ostringstream its_hex;
+    for (const auto b : _header.data_) {
+        its_hex << ' ' << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(b);
+    }
+    return its_hex.str();
+}
+
+class trace_header_test : public connector_test {
+protected:
+    void SetUp() override {
+        connector_test::SetUp();
+        peer::set_enabled(*connector_, true);
+    }
+
+    // The console line is "<channel>: <trace header> <SOME/IP message>".
+    void expect_logged_as(const std::string& _description, const vsomeip_v3::trace::header& _header, const std::string& _expected_header) {
+        EXPECT_EQ(to_hex(_header), _expected_header);
+
+        const auto data = make_message(0x3344, 0x8001);
+        std::string its_output;
+        {
+            cout_capture capture;
+            connector_->trace(_header.data_, VSOMEIP_TRACE_HEADER_SIZE, data.data(), static_cast<uint32_t>(data.size()));
+            its_output = capture.str();
+        }
+        expect_forwarded(its_output, {default_channel_id + ":" + _expected_header + " 33 44 80 01"});
+        std::cout << _description << '\n' << its_output;
+    }
+
+    vsomeip_v3::trace::header header_{};
 };
 
 } // namespace
@@ -646,6 +682,58 @@ TEST_F(connector_test, undersized_header_is_dropped) {
     // Instance id complete: traced again.
     const std::vector<byte_t> minimal_header(VSOMEIP_TC_INSTANCE_POS_MAX + 1, 0x00);
     expect_forwarded(trace_raw(minimal_header, data), {"12 34 56 78"});
+}
+
+// ---------------------------------------------------------------------------
+// Trace header layouts
+// ---------------------------------------------------------------------------
+
+// The dlt-viewer plugins pin the header at 10 bytes; the protocol byte (6)
+// selects whether bytes 0-3 hold an IPv4 address or client ids.
+TEST_F(trace_header_test, size_is_ten) {
+    std::cout << "trace header size: " << VSOMEIP_TRACE_HEADER_SIZE << " bytes\n";
+    EXPECT_EQ(VSOMEIP_TRACE_HEADER_SIZE, 10);
+}
+
+// tcp/udp: [0-3] peer IPv4, [4-5] peer port, [6] protocol, [7] subscriber count, [8-9] instance.
+TEST_F(trace_header_test, tcp_single_receiver) {
+    header_.prepare(boost::asio::ip::make_address_v4("192.168.0.1"), 30509, vsomeip_v3::trace::protocol_e::tcp, 1, 0x0001);
+    expect_logged_as("tcp: remote peer 192.168.0.1:30509, 1 receiver, instance 0x0001", header_, " c0 a8 00 01 77 2d 02 01 00 01");
+}
+
+TEST_F(trace_header_test, udp_forwarded_to_subscribers) {
+    header_.prepare(boost::asio::ip::make_address_v4("192.168.0.1"), 30509, vsomeip_v3::trace::protocol_e::udp, 3, 0x0001);
+    expect_logged_as("udp: from remote peer 192.168.0.1:30509 to 3 local subscribers, instance 0x0001", header_,
+                     " c0 a8 00 01 77 2d 01 03 00 01");
+}
+
+TEST_F(trace_header_test, subscriber_count_is_clamped) {
+    header_.prepare(boost::asio::ip::make_address_v4("192.168.0.1"), 30509, vsomeip_v3::trace::protocol_e::tcp, 300, 0x0001);
+    expect_logged_as("tcp: from remote peer 192.168.0.1:30509 to 300 local subscribers (clamped to 255), instance 0x0001", header_,
+                     " c0 a8 00 01 77 2d 02 ff 00 01");
+}
+
+TEST_F(trace_header_test, udp_target) {
+    header_.prepare(*vsomeip_v3::endpoint_definition::get(boost::asio::ip::make_address("192.168.0.2"), 30490, false, 0x3344, 0x0001),
+                    0x0001);
+    expect_logged_as("udp: remote target 192.168.0.2:30490, 1 receiver, instance 0x0001", header_, " c0 a8 00 02 77 1a 01 01 00 01");
+}
+
+TEST_F(trace_header_test, ipv6_peer_is_written_as_placeholder) {
+    header_.prepare(boost::asio::ip::make_address("fd00::1"), 30509, vsomeip_v3::trace::protocol_e::tcp, 1, 0x0001);
+    expect_logged_as("tcp: IPv6 peer fd00::1 written as 6.6.6.6, 1 receiver, instance 0x0001", header_, " 06 06 06 06 77 2d 02 01 00 01");
+}
+
+// local: [0-1] sending client, [2-3] receiving client, [4-5] peer TCP port (0 for UDS or when unknown).
+TEST_F(trace_header_test, local_tcp) {
+    header_.prepare_local(0x1001, 0x1002, 40000, 0x0001);
+    expect_logged_as("local: client 0x1001 to client 0x1002 on peer port 40000, instance 0x0001", header_,
+                     " 10 01 10 02 9c 40 00 01 00 01");
+}
+
+TEST_F(trace_header_test, local_without_port) {
+    header_.prepare_local(0x1002, 0x1001, 0, 0x0001);
+    expect_logged_as("local: client 0x1002 to client 0x1001, instance 0x0001", header_, " 10 02 10 01 00 00 00 01 00 01");
 }
 
 // ---------------------------------------------------------------------------

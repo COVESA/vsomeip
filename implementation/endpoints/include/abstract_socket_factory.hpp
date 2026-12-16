@@ -21,6 +21,8 @@
 #include <boost/asio/local/stream_protocol.hpp>
 #endif
 #include <functional>
+#include <memory>
+#include <string>
 
 namespace vsomeip_v3 {
 
@@ -29,6 +31,10 @@ public:
     virtual ~abstract_socket_factory() = default;
 
     static abstract_socket_factory* get();
+
+    // Creates an io_context owned by the caller. `_name` identifies the owner (the application name, or
+    // a name derived from it for auxiliary contexts), so a fake can associate the context with it.
+    virtual std::unique_ptr<boost::asio::io_context> create_io_context(std::string const& _name) = 0;
 
 #if defined(__linux__)
     // netlink needs to be faked in order to test local-tcp connection handling

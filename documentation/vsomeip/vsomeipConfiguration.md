@@ -2,6 +2,9 @@
 
 <`TBD`> tags means it still needs to be checked/done.
 
+Note that keys must be unique within a JSON object of a configuration file. If an object contains a key more than once,
+only its first value is used.
+
 ## Index
 
 - [vSomeIP Configurations](#vsomeip-configurations)
@@ -24,6 +27,7 @@
   - [Security](#security)
     - [Security Policy Extensions](#security-policy-extensions)
   - [Tracing](#tracing)
+    - [Trace header](vsomeipTracing.md#trace-header)
   - [UDP Receive Buffer Size](#udp-receive-buffer-size)
   - [Service Discovery](#service-discovery)
   - [nPDU Default Timings](#npdu-default-timings)
@@ -251,8 +255,12 @@ The following example assumes that different machines (i.e., with different IP a
         "plugins" :
         [
             {
-                "application_plugin" : "vsomeip-hello-plugin",
-                "application_plugin" : "vsomeip-world-plugin",
+                "name" : "vsomeip-hello-plugin",
+                "type" : "application_plugin"
+            },
+            {
+                "name" : "vsomeip-world-plugin",
+                "type" : "application_plugin"
             }
         ]
     },
@@ -264,7 +272,7 @@ The following example assumes that different machines (i.e., with different IP a
         "name": "other-client",
         "max_dispatchers": "0",
         "max_dispatch_time": "500"
-    },
+    }
 ],
 ```
 
@@ -692,6 +700,8 @@ The general filter rules are:
 
 </details>
 
+The format of the traced messages, including the trace header, is described in [vsomeipTracing.md](vsomeipTracing.md).
+
 ## UDP Receive Buffer Size
 
 - **udp-receive-buffer-size** - Specifies the size of the socket receive buffer (SO_RCVBUF) used for UDP client and server endpoints in bytes. In Linux, depending on system configuration, may require CAP_NET_ADMIN to be successful. The default value is: `0` (disabled).
@@ -719,11 +729,8 @@ The general filter rules are:
         - **instance** - The id of the service instance.
         - **ttl_factor** - TTL correction factor
     - **cyclic_offer_delay** - Cycle of the OfferService messages in the main phase. The default value is `1000` ms.
-    - **offer_debounce_time** - Time which the stack collects new service offers before sending a multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms.
-    - **find_debounce_time** - Time which the stack collects new service requests before sending a multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms.
+    - **debounce_time** - Time which the stack collects new service offers and requests before sending them in one multicast message. This can be used to reduce the number of sent multicast messages (especially at startup). The default value is `20` ms. It replaces the deprecated **offer_debounce_time** and **find_debounce_time**, which are still accepted when `debounce_time` is not set; if both are set to different values, the larger one is used.
     - **max_remote_subscribers** - Maximum possible number of different remote subscribers. Additional remote subscribers will not be acknowledged. The default value is `3`.
-    - **find_initial_debounce_reps** - Number of initial debounces using find_initial_debounce_time. This can be used to modify the number of sent messages during initial part of startup (valid values: `0 - 2^8-1`). The default setting is `0`.
-    - **find_initial_debounce_time** - Time which the stack collects new service requests before they enter the repetition phase. This can be used to modify the number of sent messages during initial part of startup. The default setting is `200` ms.
     - **wait_route_netlink_notification** - Enables the tracking of the route state `on_net_interface_or_route_state_changed`. The default setting is `true`.
     - **stop_offer_watchdog_time** - (optional) - Configures the timeout for the watchdog that tracks if all boardnet services being offered have a corresponding stop offer on suspend. Enabled by default with a value of `2000` ms, if set to zero, it disables the watchdog. If the timeout is reached,
     the occurrence is logged.
@@ -1063,6 +1070,9 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
 - **services** (array) - Contains the services of the service provider.
     - **service** - The id of the service.
     - **instance** - The id of the service instance.
+    - **major** (optional) - The major version the entry configures. Valid values are `0x00` to `0xfe`. Each major version of a service instance can have an entry of its own, e.g. to be offered on its own ports. An entry without `major` is the default: every major version without an entry of its own uses it. If a service instance has no such default, only major versions with an entry of their own are configured. An entry is ignored if its major version is not valid or already has an entry.
+    **NOTE**: Configuring a major version can be used, but is not fully supported yet. An error is logged for each entry with `major`.
+    **NOTE**: Only the ports are looked up for a specific major version. Settings that are looked up by port, such as `debounce-times`, are therefore taken from the entry whose ports are used: a major version with an entry of its own uses that entry's settings, all other major versions use the default's. All other settings are taken from the default or, if there is none, from the entry of the lowest major version.
     - **protocol** (optional) - The protocol that is used to implement the service instance. The default value is `someip`. If a different setting is provided, vsomeip does not open the specified port (server side) or does not connect to the specified port (client side). Thus, this option can be used to let the service discovery announce a service that is externally implemented.
     - **unicast** (optional) - The unicast that hosts the service instance.
     **NOTE**: The unicast address is needed if external service instances shall be used, but service discovery is disabled. In this case, the provided unicast address is used to access the service instance.
@@ -1254,6 +1264,45 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
 
 </details>
 
+<details><summary>Major version configuration</summary>
+
+- Major version 2 of service 0x0106/0x63 is offered on TCP port 30510, with its own debounce times for requests to method 0x0001.
+- All other major versions of the service instance are offered on UDP port 30506.
+
+```json
+"services" :
+	[
+		{
+			"service" : "0x0106",
+			"instance" : "0x63",
+			"unreliable" : "30506"
+		},
+		{
+			"service" : "0x0106",
+			"instance" : "0x63",
+			"major" : "2",
+			"reliable" :
+			{
+				"port" : "30510",
+				"enable-magic-cookies" : "true"
+			},
+			"debounce-times" :
+			{
+				"requests" :
+				{
+					"0x0001" :
+					{
+						"debounce-time" : "10",
+						"maximum-retention-time" : "50"
+					}
+				}
+			}
+		}
+	]
+```
+
+</details>
+
 ## Internal Services
 
 - **internal_services** (optional array) - Specifies service/instance ranges for pure internal service-instances. This information is used by vsomeip to avoid sending Find-Service messages via the Service-Discovery when a client is requesting a not available service-instance. Its can either be done on service/instance level or on service level only which then includes all instance from 0x0000-0xffff.
@@ -1340,7 +1389,7 @@ Debounce time for requests to the service on 192.168.1.9 should have a:
         "unreliable_remote_ports" : { "first" : "30501", "last" : "30599" },
         "reliable_client_ports"   : { "first" : "30898", "last" : "30998" },
         "unreliable_client_ports" : { "first" : "30898", "last" : "30998" }
-    },
+    }
 ],
 ```
 

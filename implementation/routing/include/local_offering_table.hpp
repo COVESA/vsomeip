@@ -9,7 +9,6 @@
 #include <iterator>
 #include <optional>
 #include <ostream>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -81,23 +80,6 @@ public:
             return std::nullopt;
         }
         return *e;
-    }
-
-    std::set<client_t> find_clients(service_t _service, instance_t _instance, major_version_t _major) const {
-        std::set<client_t> clients;
-        auto [first, last] = service_range(_service);
-        if (_instance == ANY_INSTANCE) {
-            for (auto it = first; it != last; ++it) {
-                clients.insert(it->client);
-            }
-        } else {
-            for (auto it = first; it != last; ++it) {
-                if (it->instance == _instance && (it->major == _major || _major == ANY_MAJOR)) {
-                    clients.insert(it->client);
-                }
-            }
-        }
-        return clients;
     }
 
     // Visit every stored entry matching (service, instance, major, minor) using the

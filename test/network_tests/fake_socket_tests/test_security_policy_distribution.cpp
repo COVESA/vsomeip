@@ -8,6 +8,9 @@
 #include "helpers/base_fake_socket_fixture.hpp"
 #include "helpers/command_message.hpp"
 #include "helpers/ecu_setup.hpp"
+#include "helpers/message_checker.hpp"
+
+#include "sample_interfaces.hpp"
 
 #include <vsomeip/vsomeip.hpp>
 #include <gtest/gtest.h>
@@ -15,6 +18,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -245,5 +249,241 @@ TEST_F(test_security_policy_distribution, corrupted_assign_client_ack_does_not_l
     // The client must recover on its own: reconnect, get a fresh (this time valid) ack, and
     // register
     EXPECT_TRUE(its_client->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED, std::chrono::seconds(2)));
+}
+
+namespace {
+std::string const server_name_{"server"};
+constexpr client_t server_id_{0x3489};
+
+interface const& service_ = interfaces::cafe;
+constexpr vsomeip::method_t method_{0x0421};
+
+/// Identities the routing manager and the peers read off the UDS connections of server and client
+/// (see socket_manager::set_peer_identity). Distinct from 0/0, so they never collide with the routing
+/// manager or with the real credentials when running as root.
+constexpr uid_t server_uid_{1002};
+constexpr uid_t consumer_uid_{1001};
+
+vsomeip_sec_client_t uds_identity(uid_t _uid) {
+    return {.user = _uid, .group = _uid, .host = 0, .port = VSOMEIP_SEC_PORT_UNUSED};
+}
+
+security_credentials server_policy() {
+    return {server_uid_, server_uid_, {service_.instance_}, {}};
+}
+
+/// A consumer checks received notifications against its own, real credentials.
+security_credentials own_requests() {
+    return {getuid(), getgid(), {}, {service_.instance_}};
+}
+
+security_credentials consumer_with_grants() {
+    return {consumer_uid_, consumer_uid_, {}, {service_.instance_}};
+}
+
+/// May register, but not request service_. A policy without any grant would carry no "allow" section,
+/// which the policy manager reads as "deny nothing", i.e. full access.
+security_credentials consumer_without_grants() {
+    return {consumer_uid_, consumer_uid_, {}, {interfaces::beef.instance_}};
+}
+}
+
+struct test_security_policy_enforcement : public base_fake_socket_fixture {
+    test_security_policy_enforcement() {
+        record_commands(client_name_, routingmanager_name_, client_to_router_, router_to_client_);
+        record_commands(server_name_, routingmanager_name_, server_to_router_, router_to_server_);
+        record_commands(client_name_, server_name_, client_to_server_, server_to_client_);
+    }
+
+    void record_commands(std::string const& _client, std::string const& _server, attribute_recorder<protocol::id_e>& _from_client,
+                         attribute_recorder<protocol::id_e>& _to_client) {
+        set_custom_command_handler(
+                _client, _server,
+                [&_from_client](command_message const& _msg) {
+                    _from_client.record(_msg.id_);
+                    return false; // never drop a message
+                },
+                socket_role::client);
+        set_custom_command_handler(
+                _client, _server,
+                [&_to_client](command_message const& _msg) {
+                    _to_client.record(_msg.id_);
+                    return false; // never drop a message
+                },
+                socket_role::server);
+    }
+
+    /// One configuration for all three applications. _consumer is what it grants the client's identity,
+    /// std::nullopt leaves that identity unknown.
+    void start_router(std::optional<security_credentials> _consumer) {
+        std::vector<security_credentials> its_policies{peer_credentials_, server_policy(), own_requests()};
+        if (_consumer) {
+            its_policies.push_back(*_consumer);
+        }
+        ecu_.emplace("enforcement",
+                     enforcing_config({{routingmanager_name_, routingmanager_id_}, {server_name_, server_id_}, {client_name_, client_id_}},
+                                      std::move(its_policies)),
+                     *socket_manager_);
+        socket_manager_->set_peer_identity(server_name_, uds_identity(server_uid_));
+        socket_manager_->set_peer_identity(client_name_, uds_identity(consumer_uid_));
+        ecu_->prepare();
+        ecu_->start_router();
+        ASSERT_NE(ecu_->router_, nullptr);
+        ASSERT_TRUE(ecu_->router_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    }
+
+    void start_server() {
+        server_ = ecu_->start_one(server_name_);
+        ASSERT_NE(server_, nullptr);
+        ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+        server_->answer_request(request_, [this] { return response_payload_; });
+        server_->offer(service_);
+    }
+
+    void start_client() {
+        client_ = ecu_->start_one(client_name_);
+        ASSERT_NE(client_, nullptr);
+    }
+
+    /// Requests and subscribes to service_, then exchanges a request/response and notifies the event
+    /// and the field.
+    void communicate() {
+        client_->request_service(service_.instance_);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(service_.instance_)));
+        client_->subscribe_event(event_);
+        client_->subscribe_field(field_);
+        ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(event_)));
+        ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(field_)));
+
+        client_->send_request(request_);
+        EXPECT_TRUE(server_->message_record_.wait_for(request_checker_));
+        EXPECT_TRUE(client_->message_record_.wait_for(response_checker_));
+
+        server_->send_event(event_, event_payload_);
+        server_->send_event(field_, field_payload_);
+        EXPECT_TRUE(client_->message_record_.wait_for(event_checker_));
+        EXPECT_TRUE(client_->message_record_.wait_for(field_checker_));
+    }
+
+    /// Same as communicate(), without waiting for any step to succeed.
+    void attempt_communication() {
+        client_->request_service(service_.instance_);
+        client_->subscribe_event(event_);
+        client_->subscribe_field(field_);
+        client_->send_request(request_);
+        server_->send_event(event_, event_payload_);
+        server_->send_event(field_, field_payload_);
+    }
+
+    /// Neither the request, nor a response, nor a notification reaches its receiver.
+    void expect_no_payload() {
+        EXPECT_FALSE(server_->message_record_.wait_for(request_checker_, std::chrono::milliseconds(500)));
+        EXPECT_FALSE(client_->message_record_.wait_for([](auto const& _record) { return !_record.empty(); }, std::chrono::milliseconds(0)));
+        EXPECT_FALSE(client_to_server_.wait_for_any(protocol::id_e::SEND_ID, std::chrono::milliseconds(0)));
+        EXPECT_FALSE(server_to_client_.wait_for_any(protocol::id_e::SEND_ID, std::chrono::milliseconds(0)));
+    }
+
+    request request_{service_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, {}};
+    event_ids event_{service_.instance_, service_.events_[0]};
+    event_ids field_{service_.instance_, service_.fields_[0]};
+    std::vector<unsigned char> response_payload_{0x02, 0x03};
+    std::vector<unsigned char> event_payload_{0x0e};
+    std::vector<unsigned char> field_payload_{0x0f};
+
+    message_checker const request_checker_{std::nullopt, service_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, std::nullopt};
+    message_checker const response_checker_{std::nullopt, service_.instance_, method_, vsomeip::message_type_e::MT_RESPONSE,
+                                            response_payload_};
+    message_checker const event_checker_{std::nullopt, service_.instance_, event_.event_id_, vsomeip::message_type_e::MT_NOTIFICATION,
+                                         event_payload_};
+    message_checker const field_checker_{std::nullopt, service_.instance_, field_.event_id_, vsomeip::message_type_e::MT_NOTIFICATION,
+                                         field_payload_};
+
+    // Declared before ecu_, so the apps recording into them are stopped first.
+    attribute_recorder<protocol::id_e> client_to_router_;
+    attribute_recorder<protocol::id_e> router_to_client_;
+    attribute_recorder<protocol::id_e> server_to_router_;
+    attribute_recorder<protocol::id_e> router_to_server_;
+    attribute_recorder<protocol::id_e> client_to_server_;
+    attribute_recorder<protocol::id_e> server_to_client_;
+
+    std::optional<ecu_setup> ecu_;
+    app* server_{};
+    app* client_{};
+};
+
+// The client's uid/gid has a policy that lists the service under "requests", so requests,
+// responses, events and fields all go through.
+TEST_F(test_security_policy_enforcement, allowed_consumer_communicates_with_the_server) {
+    start_router(consumer_with_grants());
+    start_server();
+    start_client();
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    communicate();
+
+    // the service is requested from the routing manager, everything else is exchanged with the server
+    EXPECT_TRUE(client_to_router_.wait_for_any(protocol::id_e::REQUEST_SERVICE_ID));
+    EXPECT_TRUE(router_to_client_.wait_for_any(protocol::id_e::ROUTING_INFO_ID));
+    EXPECT_TRUE(client_to_server_.wait_for_count(protocol::id_e::SUBSCRIBE_ID, 2));
+    EXPECT_TRUE(server_to_client_.wait_for_count(protocol::id_e::SUBSCRIBE_ACK_ID, 2));
+    EXPECT_TRUE(client_to_server_.wait_for_any(protocol::id_e::SEND_ID));
+    // response, event and field
+    EXPECT_TRUE(server_to_client_.wait_for_count(protocol::id_e::SEND_ID, 3));
+}
+
+// No policy mentions the client's uid/gid, so the router's credential check fails on connect and it
+// kicks the client out, resulting in no registration nor messages.
+TEST_F(test_security_policy_enforcement, unknown_consumer_is_refused) {
+    start_router(std::nullopt);
+    start_server();
+    auto const its_drop = watch_connection_drop(client_name_, routingmanager_name_);
+    start_client();
+
+    // the routing manager refuses the connection on the credential check, without ever answering it
+    EXPECT_TRUE(its_drop.wait());
+    attempt_communication();
+    EXPECT_FALSE(client_->app_state_record_.wait_for_any(vsomeip::state_type_e::ST_REGISTERED, std::chrono::milliseconds(500)));
+    EXPECT_FALSE(router_to_client_.wait_for_any(protocol::id_e::ASSIGN_CLIENT_ACK_ID, std::chrono::milliseconds(0)));
+    expect_no_payload();
+}
+
+// The client's uid/gid has a policy, so it can register, but that policy only allows requesting another
+// service (beef), so the router drops the request, the service never shows up, and nothing gets through.
+TEST_F(test_security_policy_enforcement, consumer_without_grants_is_not_served) {
+    start_router(consumer_without_grants());
+    start_server();
+    start_client();
+    // its credentials are known, so it may register ...
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    attempt_communication();
+
+    // ... but the routing manager skips its request, so the service never becomes available
+    EXPECT_TRUE(client_to_router_.wait_for_any(protocol::id_e::REQUEST_SERVICE_ID));
+    EXPECT_FALSE(client_->availability_record_.wait_for_any(service_availability::available(service_.instance_),
+                                                            std::chrono::milliseconds(500)));
+    EXPECT_FALSE(router_to_client_.wait_for_any(protocol::id_e::ROUTING_INFO_ID, std::chrono::milliseconds(0)));
+    expect_no_payload();
+}
+
+// No policy for the client's uid/gid at first, so it gets kicked out, then the router adds one at runtime.
+// Its next reconnect works, it gets the policy (DISTRIBUTE_SECURITY_POLICIES_ID) before the ack, and can talk to the server.
+TEST_F(test_security_policy_enforcement, runtime_policy_update_admits_a_refused_consumer) {
+    start_router(std::nullopt);
+    start_server();
+    auto const its_drop = watch_connection_drop(client_name_, routingmanager_name_);
+    start_client();
+    ASSERT_TRUE(its_drop.wait());
+
+    ecu_->router_->allow_requesting(consumer_uid_, consumer_uid_, service_.instance_);
+
+    // the client keeps reconnecting: the next attempt is accepted, and the policy cached for registering
+    // clients is distributed before the ack
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    EXPECT_TRUE(
+            router_to_client_.wait_for_sequence({protocol::id_e::DISTRIBUTE_SECURITY_POLICIES_ID, protocol::id_e::ASSIGN_CLIENT_ACK_ID}));
+    EXPECT_TRUE(router_to_server_.wait_for_any(protocol::id_e::UPDATE_SECURITY_POLICY_ID));
+
+    communicate();
 }
 }

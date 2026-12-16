@@ -57,6 +57,16 @@ namespace protocol {
 class offered_services_response_command;
 }
 
+/// Result of `cache_event_payload` method call.
+enum class event_status_e {
+    /// Event is part of an active subscription.
+    SUBSCRIBED,
+    /// Event has been registered but isn't part of any active subscription.
+    NOT_SUBSCRIBED,
+    /// Event isn't registered.
+    NOT_REGISTERED,
+};
+
 class routing_manager_client : public local_endpoint_manager_host,
                                public event_dispatcher,
                                public routing_host,
@@ -201,7 +211,7 @@ private:
     void on_subscribe_outcome(client_t _client, service_t _service, instance_t _instance, eventgroup_t _eventgroup, event_t _event,
                               subscription_outcome_e _outcome);
 
-    [[nodiscard]] bool cache_event_payload(const std::shared_ptr<message>& _message);
+    [[nodiscard]] event_status_e cache_event_payload(const std::shared_ptr<message>& _message);
 
     void send_back_cached_event_unlocked(service_t _service, instance_t _instance, event_t _event,
                                          std::scoped_lock<std::mutex> const& _consumer_lock);
@@ -232,17 +242,14 @@ private:
 
     bool send_request_services(std::span<protocol::service_data const> _requests, std::scoped_lock<std::mutex> const& _lock);
 
-    void resend_provided_event_registrations();
     void log_status();
     void log_version();
-#ifndef VSOMEIP_DISABLE_SECURITY
     void on_update_security_credentials(std::vector<std::pair<uid_t, gid_t>> const& _credentials);
 
     // Deserializes and applies a single policy update. Returns true if it was
     // applied (deserialized, had a valid uid/gid, and passed the allowed check
     // unless _is_internal).
     bool apply_security_policy_update(protocol::update_security_policy_data const& _data, bool _is_internal);
-#endif
     void on_client_assign_ack(const client_t& _client, session_t _session, bool _is_tcp,
                               std::vector<protocol::update_security_policy_data> const& _requester_policy_updates);
 
@@ -426,6 +433,8 @@ private:
     async::hook flush_consumer();
     async::hook flush_provider();
 
+    void assignment_timeout_expired();
+
 private:
     routing_manager_host* host_;
     boost::asio::io_context& io_;
@@ -499,6 +508,7 @@ private:
     // These reads do not require synchronization with the subscription set,
     // nor with the stopping - this needs to be guaranteed by the rmc book-keeping itself.
     std::atomic<uint32_t> lc_count_{0};
+    std::shared_ptr<timer> assignment_timebox_;
 
     // This mutex should be used whenever the client
     // is trying to access data relevant for its "consumer" side

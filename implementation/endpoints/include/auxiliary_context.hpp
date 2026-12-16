@@ -26,12 +26,12 @@ namespace vsomeip_v3 {
 // context for other purposes.
 
 class auxiliary_context {
-    boost::asio::io_context context_;
+    std::unique_ptr<boost::asio::io_context> const context_;
     std::thread thread_;
     const int thread_niceness_;
 
 public:
-    auxiliary_context(int thread_niceness);
+    auxiliary_context(std::unique_ptr<boost::asio::io_context> _context, int thread_niceness);
     ~auxiliary_context();
 
     boost::asio::io_context& get_context();

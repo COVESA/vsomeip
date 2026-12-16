@@ -13,7 +13,7 @@ std::string configuration_file{"/vsomeip/vsomeip_policy_extensions.json"}; // se
 
 } // namespace
 
-static void BM_configuration_element(benchmark::State& state) {
+static void BM_configuration_element_policies_loaded(benchmark::State& state) {
     // Test object path
     std::unique_ptr<vsomeip_v3::policy_manager_impl> security{new vsomeip_v3::policy_manager_impl};
 
@@ -101,7 +101,7 @@ static void BM_is_policy_extension_not_found(benchmark::State& state) {
     }
 }
 
-BENCHMARK(BM_configuration_element);
+BENCHMARK(BM_configuration_element_policies_loaded);
 BENCHMARK(BM_is_policy_extension_loaded);
 BENCHMARK(BM_is_policy_extension_not_loaded);
 BENCHMARK(BM_is_policy_extension_not_found);

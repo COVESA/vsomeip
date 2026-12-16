@@ -42,22 +42,25 @@ struct context_unregistrar {
 // trace messages, which might outlive the thread owning the context, so destruction could cause a use-after-free
 // scenario and subsequent crash. The context is nevertheless unregistered at exit.
 // See also logger_impl::get_log_context() for a similar rationale.
+//
+// The context map is immortal as well: if it were destroyed at exit, leak checkers (e.g. valgrind) would report
+// the contexts as "definitely lost" instead of "still reachable". The contexts are stored by value in the map;
+// unordered_map nodes are never relocated (not even on rehash), and entries are never erased, so their
+// addresses stay stable for the process lifetime.
 DltContext* get_log_context([[maybe_unused]] const char* _id, [[maybe_unused]] const char* _desc) {
 #ifdef USE_DLT
     static std::mutex mutex;
-    static std::unordered_map<std::string, DltContext*> contexts;
+    static auto* const contexts = new std::unordered_map<std::string, DltContext>(); // NOSONAR: S6018, intentional leak
     static std::forward_list<context_unregistrar> unregistrars;
 
     std::scoped_lock lock(mutex);
 
-    if (auto it = contexts.find(_id); it != contexts.end()) {
-        return it->second;
+    auto [it, inserted] = contexts->try_emplace(_id);
+    DltContext* context = &it->second;
+    if (inserted) {
+        DLT_REGISTER_CONTEXT_LL_TS(*context, _id, _desc, DLT_LOG_INFO, DLT_TRACE_STATUS_ON);
+        unregistrars.emplace_front(context);
     }
-
-    auto* context = new DltContext{}; // NOSONAR: S6018, intentional leak - see rationale above
-    DLT_REGISTER_CONTEXT_LL_TS(*context, _id, _desc, DLT_LOG_INFO, DLT_TRACE_STATUS_ON);
-    contexts[_id] = context;
-    unregistrars.emplace_front(context);
     return context;
 #else
     return nullptr;
