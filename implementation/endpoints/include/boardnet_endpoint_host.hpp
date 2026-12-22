@@ -25,7 +25,9 @@ enum class disconnect_reason_e : uint8_t {
     /// The endpoint restarts its connection to resync after broken or oversized data on the stream.
     RESTART,
     /// An established connection broke: receive/send error on a connected socket, or a send that never completed.
-    CONNECTION_LOST
+    CONNECTION_LOST,
+    /// The endpoint restarts its connection as the provider NACKed a subscription that relies on it.
+    SUBSCRIPTION_NACK
 };
 
 inline const char* to_string(disconnect_reason_e _reason) {
@@ -36,6 +38,8 @@ inline const char* to_string(disconnect_reason_e _reason) {
         return "endpoint restarted its connection";
     case disconnect_reason_e::CONNECTION_LOST:
         return "established connection broke";
+    case disconnect_reason_e::SUBSCRIPTION_NACK:
+        return "subscription was NACKed";
     }
     return "unknown";
 }

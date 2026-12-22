@@ -737,15 +737,15 @@ TEST_F(test_hybrid_mode, test_guest_uds_path_unavailable_at_startup_falls_back_t
     // setting fail_on_uds_bind BEFORE start_one, which makes the UDS local-server acceptor's
     // bind() call fail inside create_uds_local_acceptor().
     //
-    // create_uds_local_acceptor retries every IPC_PORT_WAIT_TIME ms (100 ms by default)
-    // until IPC_PORT_MAX_WAIT_TIME is reached or the bind succeeds — identical to the
+    // create_uds_local_acceptor retries every VSOMEIP_ACCEPTOR_RETRY_TIME ms (100 ms by default)
+    // until VSOMEIP_ACCEPTOR_MAX_RETRY_TIME is reached or the bind succeeds — identical to the
     // retry strategy used by create_tcp_local_acceptor for transient port errors.
     //
     // Expected behaviour:
     //   1. guest_server starts; UDS local-server creation fails on the first attempt and
     //      enters the retry loop (blocking the init_receiver_side call on the vsomeip thread).
     //   2. The test immediately clears fail_on_uds_bind ("directory is now created").
-    //   3. The next retry (≤ IPC_PORT_WAIT_TIME ms later) succeeds; guest_server
+    //   3. The next retry (≤ VSOMEIP_ACCEPTOR_RETRY_TIME ms later) succeeds; guest_server
     //      registers with a working UDS local server.
     //   4. When guest_client subscribes, both apps are co-located and uds_preferred, so the
     //      intra-guest channel uses UDS directly — no TCP fallback.
@@ -773,7 +773,7 @@ TEST_F(test_hybrid_mode, test_guest_uds_path_unavailable_at_startup_falls_back_t
 
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     // "Directory is now created": clear the bind block while the retry loop is running.
-    // The next retry attempt (≤ IPC_PORT_WAIT_TIME ms away) will succeed.
+    // The next retry attempt (≤ VSOMEIP_ACCEPTOR_RETRY_TIME ms away) will succeed.
     fail_on_uds_bind("guest_server", false);
 
     // guest_server must eventually register — the retry loop will succeed once the bind

@@ -116,6 +116,30 @@ struct usei_fixture : public ::testing::Test {
     void send(const boost::asio::ip::udp::endpoint& target, const std::array<std::byte, N>& data) {
         send(target, data.data(), N);
     }
+
+    bool can_bind(const boost::asio::ip::udp::endpoint& local) {
+        int its_socket = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (its_socket < 0) {
+            return false;
+        }
+
+        struct sockaddr_in local_address { };
+        local_address.sin_family = AF_INET;
+        local_address.sin_addr.s_addr = htonl(local.address().to_v4().to_uint());
+        local_address.sin_port = htons(local.port());
+
+        int result = ::bind(its_socket, reinterpret_cast<const struct sockaddr*>(&local_address), sizeof(local_address));
+        ::close(its_socket);
+        return result == 0;
+    }
+
+    // The caller must hold the `mutex_` lock
+    vsomeip_v3::udp_server_endpoint_impl::target_data_iterator_type queue_unlocked(const boost::asio::ip::udp::endpoint& _target) {
+        auto const [it, inserted] = server_->targets_.try_emplace(_target, *context_);
+        it->second.queue_.emplace_back(std::make_shared<vsomeip_v3::message_buffer_t>(16, 0), 0);
+        it->second.queue_size_ += 16;
+        return it;
+    }
 };
 
 // https://stackoverflow.com/questions/45172052/correct-way-to-initialize-a-container-of-stdbyte
@@ -440,6 +464,123 @@ TEST_F(usei_fixture, join_blocks_the_caller_for_the_duration_of_the_syscall) {
     EXPECT_GE(its_elapsed, 50ms);
     EXPECT_EQ(multicast_join_thread_id.load(), std::this_thread::get_id());
     EXPECT_TRUE(server_->is_joined(multicast_parameters_.address().to_string()));
+
+    server_->stop(false);
+}
+
+TEST_F(usei_fixture, stop_drops_all_targets) {
+    /**
+     * 1. a target holds a queued buffer
+     * 2. the endpoint is stopped
+     * -> the target is dropped
+     **/
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    {
+        std::scoped_lock lock{server_->mutex_};
+        queue_unlocked(tester_parameters_);
+    }
+
+    // 2.
+    server_->stop(false);
+
+    std::scoped_lock lock{server_->mutex_};
+    EXPECT_TRUE(server_->targets_.empty());
+}
+
+TEST_F(usei_fixture, restart_drops_targets_queued_while_stopped) {
+    /**
+     * 1. the endpoint is stopped
+     * 2. a target with a queued buffer is added while stopped
+     * 3. the endpoint is restarted, while already stopped
+     * -> the target of 2. is dropped
+     **/
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    server_->stop(false);
+
+    // 2.
+    {
+        std::scoped_lock lock{server_->mutex_};
+        queue_unlocked(tester_parameters_);
+    }
+
+    // 3.
+    server_->restart(true);
+
+    {
+        std::scoped_lock lock{server_->mutex_};
+        EXPECT_TRUE(server_->targets_.empty());
+    }
+    server_->stop(false);
+}
+
+TEST_F(usei_fixture, stop_releases_the_port) {
+    /**
+     * 1. the endpoint is started and joins a multicast group
+     * 2. the endpoint is stopped (suspend)
+     * -> nothing is left bound to the port
+     * 3. the endpoint is restarted (resume) and stopped again
+     * -> nothing is left bound to the port
+     **/
+
+    const boost::asio::ip::udp::endpoint any_on_port{boost::asio::ip::address_v4::any(), unicast_parameters_.port()};
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    server_->join(multicast_parameters_.address().to_string());
+    ASSERT_EQ(server_->join_status_.count(multicast_parameters_.address()), 1);
+    ASSERT_FALSE(can_bind(any_on_port));
+
+    // 2.
+    server_->stop(false);
+    EXPECT_TRUE(can_bind(any_on_port));
+
+    // 3.
+    server_->restart(true);
+    ASSERT_EQ(server_->join_status_.count(multicast_parameters_.address()), 1);
+    ASSERT_FALSE(can_bind(any_on_port));
+
+    server_->stop(false);
+    EXPECT_TRUE(can_bind(any_on_port));
+}
+
+TEST_F(usei_fixture, leave_releases_the_multicast_port) {
+    /**
+     * 1. the endpoint is started and joins a multicast group
+     * 2. the endpoint leaves the group
+     * -> the multicast socket is no longer bound to the port
+     **/
+
+    const boost::asio::ip::udp::endpoint other_on_port{boost::asio::ip::make_address("127.0.0.3"), unicast_parameters_.port()};
+
+    boost::system::error_code error;
+    server_->init(unicast_parameters_, error);
+    ASSERT_FALSE(error);
+    server_->start();
+
+    // 1.
+    server_->join(multicast_parameters_.address().to_string());
+    ASSERT_EQ(server_->join_status_.count(multicast_parameters_.address()), 1);
+    ASSERT_FALSE(can_bind(other_on_port));
+
+    // 2.
+    server_->leave(multicast_parameters_.address().to_string());
+    EXPECT_TRUE(can_bind(other_on_port));
 
     server_->stop(false);
 }

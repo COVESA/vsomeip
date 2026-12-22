@@ -50,6 +50,17 @@ void fake_udp_socket_handle::cancel() {
         });
         receptor_ = std::nullopt;
     }
+    if (!delayed_messages_.empty()) {
+        LOCAL_LOG << "aborting " << delayed_messages_.size() << " delayed messages on fd: " << socket_id_.fd_;
+        for (auto& delayed : delayed_messages_) {
+            boost::asio::post(io_, [handler = std::move(delayed.handler_)] {
+                if (handler) {
+                    handler(boost::asio::error::make_error_code(boost::asio::error::operation_aborted), 0);
+                }
+            });
+        }
+        delayed_messages_.clear();
+    }
 
     protocol_type_ = std::nullopt;
     connected_ep_ = std::nullopt;
@@ -230,30 +241,13 @@ void fake_udp_socket_handle::async_send_to(boost::asio::const_buffer const& _buf
             });
             return;
         }
-    }
 
-    // Check if we should delay this message
-    if (delay_messages_.load(std::memory_order_acquire)) {
-        std::vector<unsigned char> data;
-        data.reserve(_buffer.size());
-        auto first = static_cast<const unsigned char*>(_buffer.data());
-        auto const last = first + _buffer.size();
-        data.insert(data.end(), first, last);
-
-        {
-            std::scoped_lock lock(mtx_);
-            delayed_messages_.push_back({std::move(data), std::optional<addresses>{{*local_ep_, _dst}}});
+        // Check if we should delay this message
+        if (delay_messages_.load(std::memory_order_acquire)) {
+            delayed_messages_.push_back({prepare_control_data(_buffer, *local_ep_, _dst), std::move(_handler)});
             LOCAL_LOG << "delaying message from " << *local_ep_ << " to " << _dst << " (total delayed: " << delayed_messages_.size() << ")";
-        }
-
-        boost::asio::post(io_, [handler = std::move(_handler), size = _buffer.size()] {
-            if (!handler) {
-                return;
-            }
-            handler(boost::system::error_code(), size);
             return;
-        });
-        return;
+        }
     }
 
     boost::asio::post(io_, [handler = std::move(_handler), size = _buffer.size()] {
@@ -369,8 +363,9 @@ bool fake_udp_socket_handle::delay_message_processing(bool _delay) {
     {
         std::scoped_lock its_lock(mtx_);
         LOCAL_LOG << "setting delay_message_processing: " << (_delay ? "true" : "false") << " on fd: " << socket_id_.fd_;
+        // Under mtx_, so no send is stashed after the release.
+        delay_messages_.store(_delay, std::memory_order_release);
     }
-    delay_messages_.store(_delay, std::memory_order_release);
 
     if (!_delay) {
         process_delayed_messages();
@@ -380,7 +375,7 @@ bool fake_udp_socket_handle::delay_message_processing(bool _delay) {
 }
 
 void fake_udp_socket_handle::process_delayed_messages() {
-    std::vector<control_data_t> messages_to_send;
+    std::vector<delayed_send> messages_to_send;
 
     {
         std::scoped_lock lock(mtx_);
@@ -390,8 +385,13 @@ void fake_udp_socket_handle::process_delayed_messages() {
 
     if (!messages_to_send.empty()) {
         LOCAL_LOG << "processing " << messages_to_send.size() << " delayed messages on fd: " << socket_id_.fd_;
-        for (auto const& data : messages_to_send) {
-            send_datagram(data);
+        for (auto& delayed : messages_to_send) {
+            send_datagram(delayed.data_);
+            boost::asio::post(io_, [handler = std::move(delayed.handler_), size = delayed.data_.buffer_.size()] {
+                if (handler) {
+                    handler(boost::system::error_code(), size);
+                }
+            });
         }
     }
 }

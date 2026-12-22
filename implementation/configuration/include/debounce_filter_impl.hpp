@@ -23,6 +23,6 @@ struct debounce_filter_impl_t : debounce_filter_t {
     std::atomic<std::chrono::steady_clock::time_point> last_forwarded_;
 };
 
-using debounce_configuration_t = service_instance_map<std::unordered_map<event_t, std::shared_ptr<debounce_filter_impl_t>>>;
+using debounce_configuration_t = versioned_service_instance_map<std::unordered_map<event_t, std::shared_ptr<debounce_filter_impl_t>>>;
 
 } // namespace vsomeip_v3

@@ -137,7 +137,7 @@ void tcp_server_endpoint_impl::start() {
     VSOMEIP_INFO_P << instance_name_ << "Done";
 }
 
-void tcp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
+void tcp_server_endpoint_impl::stop(bool _due_to_error) {
     VSOMEIP_INFO_P << instance_name_;
 
     connections_t conns;
@@ -162,6 +162,8 @@ void tcp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
     }
 
     conns.clear(); // release outside of held mutexes; `tsei::~connection` is non-trivial
+
+    tcp_server_endpoint_base_impl::stop(_due_to_error);
 
     VSOMEIP_INFO_P << instance_name_ << "Done";
 }
@@ -217,11 +219,12 @@ bool tcp_server_endpoint_impl::send_queued(const target_data_iterator_type _it) 
     return must_erase;
 }
 
-void tcp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void tcp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
     configuration_->get_configured_timing_responses(_service, tcp_server_endpoint_base_impl::local_.address().to_string(),
-                                                    tcp_server_endpoint_base_impl::local_.port(), _method, _debouncing, _maximum_retention);
+                                                    tcp_server_endpoint_base_impl::local_.port(), _major, _method, _debouncing,
+                                                    _maximum_retention);
 }
 
 bool tcp_server_endpoint_impl::is_established_to(const std::shared_ptr<endpoint_definition>& _endpoint) {
@@ -332,10 +335,6 @@ bool tcp_server_endpoint_impl::is_established_to_without_retry(const std::shared
         }
     }
     return is_connected;
-}
-
-bool tcp_server_endpoint_impl::get_default_target(service_t, tcp_server_endpoint_impl::endpoint_type&) const {
-    return false;
 }
 
 void tcp_server_endpoint_impl::remove_connection(endpoint_type _endpoint, connection* _connection) {
@@ -588,7 +587,7 @@ bool tcp_server_endpoint_impl::connection::send_queued(const target_data_iterato
 
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << instance_name_ << "Couldn't lock server_";
+        VSOMEIP_WARNING_P << instance_name_ << "Server endpoint gone, dropping queued message to " << get_address_port_remote();
         return false;
     }
     message_buffer_ptr_t its_buffer = _it->second.queue_.front().first;
@@ -616,8 +615,9 @@ bool tcp_server_endpoint_impl::connection::send_queued(const target_data_iterato
                                    its_session, std::chrono::steady_clock::now()),
                          // Capture its_buffer by value to guarantee the vector stays alive for the entire
                          // duration of the async write.
-                         [its_buffer, its_server, remote = _it->first](const boost::system::error_code& _error, size_t _bytes) {
-                             its_server->send_cbk(remote, _error, _bytes);
+                         [its_buffer, its_server, remote = _it->first,
+                          token = its_server->targets_token_](const boost::system::error_code& _error, size_t _bytes) {
+                             its_server->send_cbk(remote, token, _error, _bytes);
                          });
 
     return true;
@@ -642,7 +642,7 @@ void tcp_server_endpoint_impl::connection::receive_cbk(boost::system::error_code
     }
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << "Couldn't lock server";
+        VSOMEIP_WARNING_P << instance_name_ << "Server endpoint gone, ignoring data from " << get_address_port_remote();
         return;
     }
 
@@ -944,7 +944,7 @@ size_t tcp_server_endpoint_impl::connection::write_completion_condition(const bo
 void tcp_server_endpoint_impl::connection::stop_and_remove_connection() {
     std::shared_ptr<tcp_server_endpoint_impl> its_server(server_.lock());
     if (!its_server) {
-        VSOMEIP_ERROR_P << instance_name_ << "Couldn't lock server_";
+        VSOMEIP_WARNING_P << instance_name_ << "Couldn't lock server_";
         return;
     }
     {

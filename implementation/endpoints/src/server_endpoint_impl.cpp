@@ -9,6 +9,7 @@
 #include <limits>
 #include <thread>
 #include <algorithm>
+#include <tuple>
 
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
@@ -37,6 +38,8 @@ server_endpoint_impl<Protocol>::server_endpoint_impl(const std::shared_ptr<board
 
 template<typename Protocol>
 void server_endpoint_impl<Protocol>::stop(bool /*_due_to_error*/) {
+    std::scoped_lock its_lock{mutex_};
+    clear_targets_unlocked();
     clear_client_targets();
 }
 
@@ -88,6 +91,12 @@ void server_endpoint_impl<Protocol>::set_connected(bool _connected) {
 }
 
 template<typename Protocol>
+async::hook server_endpoint_impl<Protocol>::stop_after_drain() {
+    // TODO: implement draining of server endpoints
+    return {};
+}
+
+template<typename Protocol>
 bool server_endpoint_impl<Protocol>::send(const uint8_t* _data, uint32_t _size) {
     endpoint_type its_target;
     bool is_valid_target(false);
@@ -103,8 +112,6 @@ bool server_endpoint_impl<Protocol>::send(const uint8_t* _data, uint32_t _size) 
         if (auto target = get_client_target(clients_key); target) {
             its_target = target.value();
             is_valid_target = true;
-        } else {
-            is_valid_target = get_default_target(its_service, its_target);
         }
 
         if (is_valid_target) {
@@ -148,10 +155,12 @@ bool server_endpoint_impl<Protocol>::send_intern(endpoint_type _target, const by
     // STEP 2: Get configured timings
     const service_t its_service = bithelper::read_uint16_be(&_data[VSOMEIP_SERVICE_POS_MIN]);
     const method_t its_method = bithelper::read_uint16_be(&_data[VSOMEIP_METHOD_POS_MIN]);
+    // The interface version tells which major version's timings apply
+    const major_version_t its_major = _data[VSOMEIP_INTERFACE_VERSION_POS];
 
     std::chrono::nanoseconds its_debouncing(0), its_retention(0);
     if (its_service != VSOMEIP_SD_SERVICE && its_method != VSOMEIP_SD_METHOD) {
-        get_configured_times_from_endpoint(its_service, its_method, &its_debouncing, &its_retention);
+        get_configured_times_from_endpoint(its_service, its_major, its_method, &its_debouncing, &its_retention);
     }
 
     if (its_debouncing == std::chrono::nanoseconds::zero() && its_retention == std::chrono::nanoseconds::zero()) {
@@ -166,7 +175,7 @@ bool server_endpoint_impl<Protocol>::send_intern(endpoint_type _target, const by
     // STEP 3: Cancel the dispatch timer
     cancel_dispatch_timer(its_target_iterator);
 
-    const std::pair<service_t, method_t> its_identifier = std::make_pair(its_service, its_method);
+    const std::tuple<service_t, method_t, major_version_t> its_identifier{its_service, its_method, its_major};
     auto must_depart = [&]() {
         // STEP 4: Check if the passenger enters an empty train
         if (its_data.train_->passengers_.empty()) {
@@ -284,10 +293,11 @@ void server_endpoint_impl<Protocol>::send_segments(const tp::tp_split_messages_t
 
     const service_t its_service = bithelper::read_uint16_be(&(*(_segments[0]))[VSOMEIP_SERVICE_POS_MIN]);
     const method_t its_method = bithelper::read_uint16_be(&(*(_segments[0]))[VSOMEIP_METHOD_POS_MIN]);
+    const major_version_t its_major = (*(_segments[0]))[VSOMEIP_INTERFACE_VERSION_POS];
 
     std::chrono::nanoseconds its_debouncing(0), its_retention(0);
     if (its_service != VSOMEIP_SD_SERVICE && its_method != VSOMEIP_SD_METHOD) {
-        get_configured_times_from_endpoint(its_service, its_method, &its_debouncing, &its_retention);
+        get_configured_times_from_endpoint(its_service, its_major, its_method, &its_debouncing, &its_retention);
     }
     // update the trains minimal debounce time if necessary
     if (its_debouncing < its_data.train_->minimal_debounce_time_) {
@@ -327,6 +337,22 @@ server_endpoint_impl<Protocol>::find_or_create_target_unlocked(endpoint_type _ta
     }
 
     return its_iterator;
+}
+
+template<typename Protocol>
+void server_endpoint_impl<Protocol>::clear_targets_unlocked() {
+    size_t buffers{0}, queued_bytes{0}, train_bytes{0};
+    for (auto const& [_, data] : targets_) {
+        buffers += data.queue_.size();
+        queued_bytes += data.queue_size_;
+        train_bytes += get_pending_train_size(data);
+    }
+    if (buffers > 0 || train_bytes > 0) {
+        VSOMEIP_INFO_P << "Dropping outstanding messages of " << targets_.size() << " targets: queued=" << buffers << " (" << queued_bytes
+                       << " bytes), in trains=" << train_bytes << " bytes, endpoint -> " << this;
+    }
+    targets_.clear();
+    ++targets_token_;
 }
 
 template<typename Protocol>
@@ -470,11 +496,15 @@ bool server_endpoint_impl<Protocol>::queue_train(target_data_iterator_type _it, 
 }
 
 template<typename Protocol>
-bool server_endpoint_impl<Protocol>::flush(endpoint_type _key) {
+bool server_endpoint_impl<Protocol>::flush(endpoint_type _key, uint32_t _token) {
     bool has_queued(true);
     bool is_current_train(true);
 
     std::scoped_lock its_lock(mutex_);
+
+    if (_token != targets_token_) {
+        return false;
+    }
 
     auto it = targets_.find(_key);
     if (it == targets_.end()) {
@@ -526,10 +556,13 @@ void server_endpoint_impl<Protocol>::connect_cbk(boost::system::error_code const
 }
 
 template<typename Protocol>
-void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, boost::system::error_code const& _error, size_t _bytes) {
-    (void)_bytes;
-
+void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, uint32_t _token, boost::system::error_code const& _error,
+                                              [[maybe_unused]] size_t _bytes) {
     std::scoped_lock its_lock(mutex_);
+
+    if (_token != targets_token_) {
+        return;
+    }
 
     auto it = targets_.find(_key);
     if (it == targets_.end()) {
@@ -600,10 +633,10 @@ void server_endpoint_impl<Protocol>::send_cbk(const endpoint_type _key, boost::s
 }
 
 template<typename Protocol>
-void server_endpoint_impl<Protocol>::flush_cbk(endpoint_type _key, const boost::system::error_code& _error_code) {
+void server_endpoint_impl<Protocol>::flush_cbk(endpoint_type _key, uint32_t _token, const boost::system::error_code& _error_code) {
 
     if (!_error_code) {
-        (void)flush(_key);
+        std::ignore = flush(_key, _token);
     } else if (_error_code != boost::asio::error::operation_aborted) {
         std::scoped_lock its_lock(mutex_);
         auto it = targets_.find(_key);
@@ -658,8 +691,8 @@ void server_endpoint_impl<Protocol>::start_dispatch_timer(target_data_iterator_t
 #else
     its_data.dispatch_timer_->expires_after(std::chrono::duration_cast<std::chrono::steady_clock::duration>(its_offset));
 #endif
-    its_data.dispatch_timer_->async_wait(
-            std::bind(&server_endpoint_impl<Protocol>::flush_cbk, this->shared_from_this(), _it->first, std::placeholders::_1));
+    its_data.dispatch_timer_->async_wait([self = this->shared_from_this(), key = _it->first, token = targets_token_](
+                                                 boost::system::error_code const& _error) { self->flush_cbk(key, token, _error); });
 }
 
 template<typename Protocol>

@@ -20,6 +20,14 @@ class asio_tcp_acceptor;
 class asio_tcp_socket final : public tcp_socket {
 public:
     asio_tcp_socket(boost::asio::io_context& _io) : socket_(std::make_shared<boost::asio::ip::tcp::socket>(_io)) { }
+    ~asio_tcp_socket() override {
+        boost::system::error_code its_error;
+        socket_->close(its_error);
+    }
+    asio_tcp_socket(asio_tcp_socket const&) = delete;
+    asio_tcp_socket& operator=(asio_tcp_socket const&) = delete;
+    asio_tcp_socket(asio_tcp_socket&&) = delete;
+    asio_tcp_socket& operator=(asio_tcp_socket&&) = delete;
 
 private:
     [[nodiscard]] bool is_open() const override { return socket_->is_open(); }
@@ -92,6 +100,14 @@ private:
 class asio_tcp_acceptor final : public tcp_acceptor {
 public:
     asio_tcp_acceptor(boost::asio::io_context& _io) : acceptor_(std::make_shared<boost::asio::ip::tcp::acceptor>(_io)) { }
+    ~asio_tcp_acceptor() override {
+        boost::system::error_code its_error;
+        acceptor_->close(its_error);
+    }
+    asio_tcp_acceptor(asio_tcp_acceptor const&) = delete;
+    asio_tcp_acceptor& operator=(asio_tcp_acceptor const&) = delete;
+    asio_tcp_acceptor(asio_tcp_acceptor&&) = delete;
+    asio_tcp_acceptor& operator=(asio_tcp_acceptor&&) = delete;
 
 private:
     [[nodiscard]] bool is_open() const override { return acceptor_->is_open(); }

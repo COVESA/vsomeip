@@ -37,12 +37,6 @@ uint32_t vsomeip_v3::endpoint_impl<Protocol>::find_magic_cookie(byte_t* /*_buffe
 }
 
 template<typename Protocol>
-void vsomeip_v3::endpoint_impl<Protocol>::add_default_target(service_t, const std::string&, uint16_t) { }
-
-template<typename Protocol>
-void vsomeip_v3::endpoint_impl<Protocol>::remove_default_target(service_t) { }
-
-template<typename Protocol>
 vsomeip_v3::instance_t vsomeip_v3::endpoint_impl<Protocol>::get_instance(service_t /*_service*/, major_version_t /*_major*/) {
     return ANY_INSTANCE;
 }
@@ -161,7 +155,7 @@ bool vsomeip_v3::server_endpoint_impl<Protocol>::queue_train(target_data_iterato
 }
 
 template<typename Protocol>
-bool vsomeip_v3::server_endpoint_impl<Protocol>::flush(endpoint_type /*_key*/) {
+bool vsomeip_v3::server_endpoint_impl<Protocol>::flush(endpoint_type /*_key*/, uint32_t /*_token*/) {
     return true;
 }
 
@@ -169,11 +163,21 @@ template<typename Protocol>
 void vsomeip_v3::server_endpoint_impl<Protocol>::connect_cbk(boost::system::error_code const& /*_error*/) { }
 
 template<typename Protocol>
-void vsomeip_v3::server_endpoint_impl<Protocol>::send_cbk(const endpoint_type /*_key*/, boost::system::error_code const& /*_error*/,
-                                                          size_t /*_bytes*/) { }
+void vsomeip_v3::server_endpoint_impl<Protocol>::send_cbk(const endpoint_type /*_key*/, uint32_t /*_token*/,
+                                                          boost::system::error_code const& /*_error*/, size_t /*_bytes*/) { }
 
 template<typename Protocol>
-void vsomeip_v3::server_endpoint_impl<Protocol>::flush_cbk(endpoint_type /*_key*/, const boost::system::error_code& /*_error_code*/) { }
+void vsomeip_v3::server_endpoint_impl<Protocol>::clear_targets_unlocked() {
+    targets_.clear();
+    ++targets_token_;
+}
+
+template<typename Protocol>
+void vsomeip_v3::server_endpoint_impl<Protocol>::clear_client_targets() { }
+
+template<typename Protocol>
+void vsomeip_v3::server_endpoint_impl<Protocol>::flush_cbk(endpoint_type /*_key*/, uint32_t /*_token*/,
+                                                           const boost::system::error_code& /*_error_code*/) { }
 
 template<typename Protocol>
 size_t vsomeip_v3::server_endpoint_impl<Protocol>::get_queue_size() const {
@@ -191,6 +195,10 @@ template<typename Protocol>
 void vsomeip_v3::server_endpoint_impl<Protocol>::update_last_departure(endpoint_data_type& /*_data*/) { }
 
 struct mocked_socket_factory : public vsomeip_v3::abstract_socket_factory {
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const&) override {
+        return std::make_unique<boost::asio::io_context>();
+    }
+
 #if defined(__linux__)
     std::shared_ptr<vsomeip_v3::abstract_netlink_connector>
     create_netlink_connector(boost::asio::io_context&, const boost::asio::ip::address&, const boost::asio::ip::address&, bool) override {

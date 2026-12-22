@@ -50,11 +50,6 @@ public:
     virtual std::shared_ptr<eventgroupinfo> find_eventgroup(service_t _service, instance_t _instance, major_version_t _major,
                                                             eventgroup_t _eventgroup) const = 0;
 
-    virtual bool send_notification(client_t _client, std::shared_ptr<message> _message, bool _force) = 0;
-
-    virtual bool send_via_sd(const std::shared_ptr<endpoint_definition>& _target, const byte_t* _data, uint32_t _size,
-                             uint16_t _sd_port) = 0;
-
     /// Evaluates the offer against the current routing info and adds/updates it accordingly.
     virtual add_routing_info_result_t add_routing_info(service_t _service, instance_t _instance, major_version_t _major,
                                                        minor_version_t _minor, ttl_t _ttl,
@@ -63,10 +58,11 @@ public:
 
     /**
      * @param _reason the disconnect reason that triggered the removal, if any.
+     * @param _drain true on an explicit StopOffer: client endpoints send their pending messages before closing.
      */
     virtual void del_routing_info(service_t _service, instance_t _instance, major_version_t _major, bool _has_reliable,
                                   bool _has_unreliable, bool _trigger_availability,
-                                  std::optional<disconnect_reason_e> _reason = std::nullopt) = 0;
+                                  std::optional<disconnect_reason_e> _reason = std::nullopt, bool _drain = false) = 0;
 
     /// @return false if the routing info is currently being modified and the check must be retried.
     virtual bool update_routing_info(std::chrono::milliseconds _elapsed) = 0;

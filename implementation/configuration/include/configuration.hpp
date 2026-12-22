@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -31,13 +32,48 @@
 
 #include "../../runtime/include/routing_application.hpp"
 #include "../../security/include/policy.hpp"
+#include "../../utility/include/common_types.hpp"
 
 namespace vsomeip_v3 {
 
 class policy_manager_impl;
 class event;
 struct debounce_filter_impl_t;
-struct port_range_t;
+
+/// Port ranges that require SD acceptance for one transport.
+struct sd_acceptance_ports_t {
+    /// Semi-secure ("optional") port ranges.
+    boost::icl::interval_set<uint16_t> optional_;
+
+    /// Secure port ranges.
+    boost::icl::interval_set<uint16_t> secure_;
+
+    bool operator==(const sd_acceptance_ports_t&) const = default;
+};
+
+/// SD acceptance rule for one remote device.
+struct sd_acceptance_rule_t {
+    /// Paths to the files whose presence signals that IPsec is active.
+    std::set<std::string> paths_;
+
+    /// UDP port ranges, if any rule exists for that transport.
+    std::optional<sd_acceptance_ports_t> unreliable_;
+
+    /// TCP port ranges, if any rule exists for that transport.
+    std::optional<sd_acceptance_ports_t> reliable_;
+
+    /// The port ranges of the given transport.
+    std::optional<sd_acceptance_ports_t>& ports(bool _reliable) { return _reliable ? reliable_ : unreliable_; }
+    const std::optional<sd_acceptance_ports_t>& ports(bool _reliable) const { return _reliable ? reliable_ : unreliable_; }
+
+    /// Whether no transport has a rule left.
+    [[nodiscard]] bool empty() const { return !unreliable_ && !reliable_; }
+
+    /// Whether both rules cover the same port ranges. Paths are ignored on purpose.
+    [[nodiscard]] bool has_same_ports(const sd_acceptance_rule_t& _other) const {
+        return unreliable_ == _other.unreliable_ && reliable_ == _other.reliable_;
+    }
+};
 
 class configuration {
 public:
@@ -59,7 +95,6 @@ public:
      */
     virtual void load_optional() = 0;
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     /**
      * @brief Lazy-load security policy for a given host
      *
@@ -73,11 +108,6 @@ public:
      * Must be called by each application after it has created its own per-app policy_manager_impl.
      */
     virtual void load_security_policies(policy_manager_impl& _pm) const = 0;
-#endif // !VSOMEIP_DISABLE_SECURITY
-    virtual bool remote_offer_info_add(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                       bool _magic_cookies_enabled) = 0;
-    virtual bool remote_offer_info_remove(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                          bool _magic_cookies_enabled, bool* _still_offered_remote) = 0;
 
     virtual const std::string& get_network() const = 0;
 
@@ -107,15 +137,15 @@ public:
     virtual routing_state_internal_e get_initial_routing_state() const = 0;
 
     virtual std::string get_unicast_address(service_t _service, instance_t _instance) const = 0;
-    virtual uint16_t get_reliable_port(service_t _service, instance_t _instance) const = 0;
+    virtual uint16_t get_reliable_port(service_t _service, instance_t _instance, major_version_t _major) const = 0;
     virtual bool has_enabled_magic_cookies(const std::string& _address, uint16_t _port) const = 0;
-    virtual uint16_t get_unreliable_port(service_t _service, instance_t _instance) const = 0;
+    virtual uint16_t get_unreliable_port(service_t _service, instance_t _instance, major_version_t _major) const = 0;
 
-    virtual void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target, method_t _method,
-                                                std::chrono::nanoseconds* _debounce_time,
+    virtual void get_configured_timing_requests(service_t _service, const std::string& _ip_target, uint16_t _port_target,
+                                                major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                 std::chrono::nanoseconds* _max_retention_time) const = 0;
     virtual void get_configured_timing_responses(service_t _service, const std::string& _ip_service, uint16_t _port_service,
-                                                 method_t _method, std::chrono::nanoseconds* _debounce_time,
+                                                 major_version_t _major, method_t _method, std::chrono::nanoseconds* _debounce_time,
                                                  std::chrono::nanoseconds* _max_retention_time) const = 0;
 
     virtual bool is_someip(service_t _service, instance_t _instance) const = 0;
@@ -125,12 +155,12 @@ public:
 
     virtual std::set<std::pair<service_t, instance_t>> get_remote_services() const = 0;
 
-    virtual bool get_multicast(service_t _service, instance_t _instance, eventgroup_t _eventgroup, std::string& _address,
+    virtual bool get_multicast(versioned_service_instance_t _si, eventgroup_t _eventgroup, std::string& _address,
                                uint16_t& _port) const = 0;
 
-    virtual uint8_t get_threshold(service_t _service, instance_t _instance, eventgroup_t _eventgroup) const = 0;
+    virtual uint8_t get_threshold(versioned_service_instance_t _si, eventgroup_t _eventgroup) const = 0;
 
-    virtual void get_event_update_properties(service_t _service, instance_t _instance, event_t _event, std::chrono::milliseconds& _cycle,
+    virtual void get_event_update_properties(versioned_service_instance_t _si, event_t _event, std::chrono::milliseconds& _cycle,
                                              bool& _change_resets_cycle, bool& _update_on_change_) const = 0;
 
     virtual client_t get_id(const std::string& _name) const = 0;
@@ -148,12 +178,12 @@ public:
     virtual uint32_t get_max_message_size_unreliable() const = 0;
     virtual uint32_t get_buffer_shrink_threshold() const = 0;
 
-    virtual bool is_offered_remote(service_t _service, instance_t _instance) const = 0;
+    virtual bool is_offered_remote(versioned_service_instance_t _si) const = 0;
 
     virtual bool is_local_service(service_t _service, instance_t _instance) const = 0;
 
-    virtual reliability_type_e get_event_reliability(service_t _service, instance_t _instance, event_t _event) const = 0;
-    virtual reliability_type_e get_service_reliability(service_t _service, instance_t _instance) const = 0;
+    virtual reliability_type_e get_event_reliability(versioned_service_instance_t _si, event_t _event) const = 0;
+    virtual reliability_type_e get_service_reliability(versioned_service_instance_t _si) const = 0;
 
     // Service Discovery configuration
     virtual bool is_sd_enabled() const = 0;
@@ -168,10 +198,7 @@ public:
     virtual uint8_t get_sd_repetitions_max() const = 0;
     virtual ttl_t get_sd_ttl() const = 0;
     virtual int32_t get_sd_cyclic_offer_delay() const = 0;
-    virtual uint8_t get_sd_find_initial_debounce_reps() const = 0;
-    virtual uint32_t get_sd_find_initial_debounce_time() const = 0;
-    virtual uint32_t get_sd_offer_debounce_time() const = 0;
-    virtual uint32_t get_sd_find_debounce_time() const = 0;
+    virtual uint32_t get_sd_debounce_time() const = 0;
     virtual bool get_sd_wait_route_netlink_notification() const = 0;
     /**
      * @brief Get the timeout of the service discovery watchdog for stop offers.
@@ -214,14 +241,13 @@ public:
 
     // TTL factor
     typedef uint32_t ttl_factor_t;
-    typedef std::map<service_t, std::map<instance_t, ttl_factor_t>> ttl_map_t;
+    typedef std::map<std::pair<service_t, instance_t>, ttl_factor_t> ttl_map_t;
     virtual ttl_map_t get_ttl_factor_offers() const = 0;
     virtual ttl_map_t get_ttl_factor_subscribes() const = 0;
 
     // Debouncing
-    virtual std::shared_ptr<debounce_filter_impl_t> get_default_debounce(service_t _service, instance_t _instance,
-                                                                         event_t _event) const = 0;
-    virtual std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, service_t _service, instance_t _instance,
+    virtual std::shared_ptr<debounce_filter_impl_t> get_default_debounce(versioned_service_instance_t _si, event_t _event) const = 0;
+    virtual std::shared_ptr<debounce_filter_impl_t> get_debounce(const std::string& _name, versioned_service_instance_t _si,
                                                                  event_t _event) const = 0;
 
     // Queue size limit endpoints
@@ -243,26 +269,10 @@ public:
     virtual uint32_t get_max_tcp_connect_time() const = 0;
 
     // Acceptance handling
-    virtual bool is_protected_device(const boost::asio::ip::address& _address) const = 0;
-    virtual bool is_protected_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const = 0;
-    virtual bool is_secure_port(const boost::asio::ip::address& _address, uint16_t _port, bool _reliable) const = 0;
-
-    virtual void set_sd_acceptance_rule(const boost::asio::ip::address& _address, port_range_t _port_range, port_type_e _type,
-                                        const std::string& _path, bool _reliable, bool _enable, bool _default) = 0;
-
-    typedef std::map<boost::asio::ip::address, // other device
-                     std::pair<std::set<std::string>, // paths to files that determines whether or not IPsec
-                                                      // is active
-                               std::map<bool, // false = unreliable (aka UDP), true = reliable (aka TCP)
-                                        std::pair<boost::icl::interval_set<uint16_t>, // optional (aka
-                                                                                      // semi-secure)
-                                                                                      // port range
-                                                  boost::icl::interval_set<uint16_t> // secure port
-                                                                                     // range
-                                                  >>>>
-            sd_acceptance_rules_t;
-    virtual sd_acceptance_rules_t get_sd_acceptance_rules() = 0;
-    virtual void set_sd_acceptance_rules_active(const boost::asio::ip::address& _address, bool _enable) = 0;
+    /// SD acceptance rules keyed by the address of the remote device.
+    using sd_acceptance_rules_t = std::map<boost::asio::ip::address, sd_acceptance_rule_t>;
+    /// The SD acceptance rules as configured. Service discovery owns the runtime state seeded from them.
+    virtual const sd_acceptance_rules_t& get_sd_acceptance_rules() const = 0;
 
     virtual bool is_secure_service(service_t _service, instance_t _instance) const = 0;
 
@@ -316,5 +326,23 @@ struct port_range_t {
     /// Whether both ends of this range are set to `ANY_PORT`.
     [[nodiscard]] bool is_any() const { return start_ == ANY_PORT && end_ == ANY_PORT; }
 };
+
+/// Default optional (aka semi-secure) ports of an SD acceptance rule.
+[[nodiscard]] inline boost::icl::interval_set<uint16_t> get_default_sd_acceptance_optional_ports() {
+    boost::icl::interval_set<uint16_t> its_ports;
+    its_ports.add(boost::icl::interval<uint16_t>::closed(30491, 30499)); // client
+    its_ports.add(boost::icl::interval<uint16_t>::closed(30898, 30998)); // client spare
+    its_ports.add(boost::icl::interval<uint16_t>::closed(30501, 30599)); // server
+    return its_ports;
+}
+
+/// Default secure ports of an SD acceptance rule.
+[[nodiscard]] inline boost::icl::interval_set<uint16_t> get_default_sd_acceptance_secure_ports() {
+    boost::icl::interval_set<uint16_t> its_ports;
+    its_ports.add(boost::icl::interval<uint16_t>::closed(32491, 32499)); // client
+    its_ports.add(boost::icl::interval<uint16_t>::closed(32898, 32998)); // client spare
+    its_ports.add(boost::icl::interval<uint16_t>::closed(32501, 32599)); // server
+    return its_ports;
+}
 
 } // namespace vsomeip_v3

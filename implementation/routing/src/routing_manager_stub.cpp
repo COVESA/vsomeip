@@ -5,10 +5,10 @@
 
 #include <chrono>
 #include <functional>
-#include <iomanip>
 #include <forward_list>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include <boost/system/error_code.hpp>
 
@@ -23,7 +23,6 @@
 #include "../include/routing_manager_stub.hpp"
 #include "../include/routing_manager_stub_host.hpp"
 #include "../../configuration/include/configuration.hpp"
-#include "../../endpoints/include/endpoint_manager_impl.hpp"
 #include "../../endpoints/include/boardnet_endpoint.hpp"
 #include "../../endpoints/include/local_endpoint.hpp"
 #include "../../endpoints/include/local_server.hpp"
@@ -45,6 +44,10 @@ routing_manager_stub::routing_manager_stub(routing_manager_stub_host* _host, con
     routing_mode_(configuration_->is_local_routing()           ? routing_mode_e::UDS_ONLY
                           : configuration_->is_uds_preferred() ? routing_mode_e::UDS_AND_TCP
                                                                : routing_mode_e::TCP_ONLY),
+    routing_endpoint_manager_(_host->get_io(), _configuration,
+                              [_host](client_t _client, std::shared_ptr<local_endpoint> const& _ep) {
+                                  _ep->register_cleanup_handler([_host, _client](bool) { _host->cleanup_client(_client); });
+                              }),
     pinged_clients_timer_(io_), pending_security_update_id_(0) { }
 
 routing_manager_stub::~routing_manager_stub() { }
@@ -74,12 +77,10 @@ void routing_manager_stub::start() {
             root->set_id(VSOMEIP_ROUTING_CLIENT);
             root->start([weak_self = weak_from_this(), token = lc_token_.load()](auto ep) {
                 if (auto const self = weak_self.lock(); self) {
-                    if (auto epm = self->host_->get_endpoint_manager(); epm) {
-                        if (self->lc_token_ == token) {
-                            epm->add_local_routing_endpoint(ep);
-                        } else {
-                            ep->stop(true);
-                        }
+                    if (self->lc_token_ == token) {
+                        self->add_local_routing_endpoint(ep);
+                    } else {
+                        ep->stop(true);
                     }
                 }
             });
@@ -95,7 +96,7 @@ void routing_manager_stub::start() {
     start_root(tcp_root_);
 }
 
-void routing_manager_stub::stop() {
+async::hook routing_manager_stub::stop() {
     auto stop_local_server = [](auto& local_server) {
         if (local_server) {
             local_server->stop();
@@ -108,6 +109,16 @@ void routing_manager_stub::stop() {
         stop_local_server(uds_root_);
         stop_local_server(tcp_root_);
     }
+
+    auto when_flushed = flush_routing_endpoints();
+    // When the flush does not finish within 500ms, request the cleanup of the routing endpoints
+    return when_flushed.when_not_within(std::chrono::milliseconds(500), [weak_self = weak_from_this()] {
+        VSOMEIP_WARNING << "rms::stop: Routing endpoints were not flushed within time. Requesting their cleanup";
+        if (auto self = weak_self.lock(); self) {
+            std::scoped_lock const lock{self->routing_endpoint_mtx_};
+            self->routing_endpoint_manager_.request_cleanup_of_all();
+        }
+    });
 }
 
 connection_control_response_e routing_manager_stub::change_connection_control(connection_control_request_e _control,
@@ -135,9 +146,189 @@ connection_control_response_e routing_manager_stub::change_connection_control(co
 
     // Due to the single lock in the local_server it is guaranteed that after
     // returning from the next line, no endpoint is in a transient state into
-    // the endpoint_manager_impl
-    host_->get_endpoint_manager()->drop_from(_guest_address);
+    // the routing endpoint manager
+    {
+        std::scoped_lock const its_endpoint_lock{routing_endpoint_mtx_};
+        routing_endpoint_manager_.drop_from(_guest_address);
+    }
     return connection_control_response_e::CCR_OK;
+}
+
+bool routing_manager_stub::check_local_offer_conflict(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
+                                                      minor_version_t _minor) {
+    std::scoped_lock its_lock{offerings_mutex_};
+    if (auto const prior_entry = offered_services_.find_entry(_service, _instance, _major); prior_entry) {
+        auto const& [its_service, its_instance, its_stored_major, its_stored_minor, its_stored_client] = *prior_entry;
+
+        if (its_stored_client == VSOMEIP_ROUTING_CLIENT) {
+            // Remote offer: rmi::offer_service() rejects it with "already offered remotely by <ip:port>".
+            return true;
+        }
+
+        if (its_stored_minor == _minor && its_stored_client == _client) {
+            VSOMEIP_ERROR_P << "Application " << get_client_info(_client) << " is offering: [" << hex4(_service) << "." << hex4(_instance)
+                            << "." << static_cast<uint32_t>(_major) << "." << _minor << "] offered previously by itself.";
+            return false;
+        } else if (its_stored_minor == _minor && its_stored_client != _client) {
+            // check if previous offering application is still alive
+            bool already_pinged(false);
+            {
+                if (auto found_pending = pending_offers_.find({_service, _instance, _major}); found_pending != pending_offers_.end()) {
+                    if (std::get<1>(found_pending->second) == _client) {
+                        already_pinged = true;
+                    } else {
+                        VSOMEIP_ERROR_P << "Rejecting service registration. Application " << get_client_info(_client)
+                                        << " is trying to offer [" << hex4(_service) << "." << hex4(_instance) << "."
+                                        << static_cast<uint32_t>(_major) << "." << _minor << "] current pending offer by application "
+                                        << get_client_info(its_stored_client) << ": [" << hex4(_service) << "." << hex4(_instance) << "."
+                                        << static_cast<uint32_t>(its_stored_major) << "." << its_stored_minor << "]";
+                        return false;
+                    }
+                }
+            }
+            if (!already_pinged) {
+                // find out endpoint of previously offering application
+                if (auto its_old_endpoint = find_local_routing_endpoint(its_stored_client); its_old_endpoint) {
+                    if (send_ping(its_stored_client, its_lock)) {
+                        pending_offers_[{_service, _instance, _major}] = std::make_tuple(_minor, _client, its_stored_client);
+                        VSOMEIP_WARNING << "OFFER(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":"
+                                        << int(_major) << "." << _minor
+                                        << "] is now pending. Waiting for pong from application: " << hex4(its_stored_client);
+                        return false;
+                    }
+                }
+            } else {
+                VSOMEIP_INFO_P << "(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":" << int(_major) << "."
+                               << _minor << "] client already pinged!";
+                return false;
+            }
+        } else {
+            VSOMEIP_ERROR_P << "Rejecting service registration. Application " << get_client_info(_client) << " is trying to offer ["
+                            << hex4(_service) << "." << hex4(_instance) << "." << static_cast<uint32_t>(_major) << "." << _minor
+                            << "] offered previously by application " << get_client_info(its_stored_client) << ": [" << hex4(_service)
+                            << "." << hex4(_instance) << "." << static_cast<uint32_t>(its_stored_major) << "." << its_stored_minor << "]";
+            return false;
+        }
+    }
+    return true;
+}
+
+client_t routing_manager_stub::find_local_provider(service_t _service, instance_t _instance, major_version_t _major,
+                                                   [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock) const {
+    return offered_services_.find_client(_service, _instance, _major);
+}
+
+client_t routing_manager_stub::find_local_provider(service_t _service, instance_t _instance, major_version_t _major) const {
+    std::scoped_lock const guard{offerings_mutex_};
+    return find_local_provider(_service, _instance, _major, guard);
+}
+
+bool routing_manager_stub::is_locally_available(service_t _service, instance_t _instance, major_version_t _major) const {
+    std::scoped_lock const guard{offerings_mutex_};
+    return find_local_provider(_service, _instance, _major, guard) != VSOMEIP_ROUTING_CLIENT;
+}
+
+bool routing_manager_stub::handle_service_rerequest(client_t _client, service_t _service, instance_t _instance, major_version_t _major) {
+
+    bool already_pinged = false;
+    client_t offering_client{VSOMEIP_CLIENT_UNSET};
+
+    {
+        std::scoped_lock its_lock{offerings_mutex_};
+        offering_client = find_local_provider(_service, _instance, _major, its_lock);
+
+        // Service is not being offered locally -> process the request anyway
+        if (offering_client == VSOMEIP_ROUTING_CLIENT) {
+            return true;
+        }
+
+        auto its_key = versioned_service_instance_t{_service, _instance, _major};
+        if (auto found_pending = pending_requests_.find(its_key); found_pending != pending_requests_.end()) {
+            auto& [pending_offering_client, requesting_clients] = found_pending->second;
+
+            if (pending_offering_client == offering_client) {
+                already_pinged = true;
+                requesting_clients.insert(_client);
+            } else {
+                VSOMEIP_WARNING_P << "Offering client mismatch, currently offering client 0x" << hex4(offering_client)
+                                  << " previously pinged client 0x" << hex4(pending_offering_client);
+            }
+        }
+
+        if (!already_pinged) {
+            // find out endpoint of previously offering application
+            auto its_old_endpoint = find_local_routing_endpoint(offering_client);
+            if (its_old_endpoint) {
+                if (send_ping(offering_client, its_lock)) {
+                    // Add to pending requests
+                    pending_requests_[its_key] = std::pair(offering_client, std::set<client_t>{_client});
+                    VSOMEIP_WARNING << "REQUEST(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << "."
+                                    << static_cast<int>(_major) << "] pending.";
+                    return false;
+                }
+            }
+        } else {
+            VSOMEIP_INFO_P << "Offering client: " << hex4(offering_client) << " already pinged for service: [" << hex4(_service) << "."
+                           << hex4(_instance) << "]";
+            return false;
+        }
+    }
+
+    return true;
+}
+
+void routing_manager_stub::remove_pending_requests(pending_request_removal_type_e _removal_type, client_t _client, service_t _service,
+                                                   instance_t _instance) {
+    std::scoped_lock its_lock{offerings_mutex_};
+    remove_pending_requests_unlocked(_removal_type, _client, _service, _instance);
+}
+
+void routing_manager_stub::remove_pending_requests_unlocked(pending_request_removal_type_e _removal_type, client_t _client,
+                                                            service_t _service, instance_t _instance) {
+    // TODO major version - single app offering (if app stops offering v2, but not v1 it would be wrongfully removed here)
+    bool _remove_offering =
+            (_removal_type == pending_request_removal_type_e::OFFERING_ONLY || _removal_type == pending_request_removal_type_e::BOTH);
+    bool _remove_requesting =
+            (_removal_type == pending_request_removal_type_e::REQUESTING_ONLY || _removal_type == pending_request_removal_type_e::BOTH);
+
+    for (auto iter = pending_requests_.begin(); iter != pending_requests_.end();) {
+        const auto& its_key = iter->first;
+        auto its_service = its_key.service;
+        auto its_instance = its_key.instance;
+
+        // Skip if we're filtering by service and this isn't the one
+        if (_service != ANY_SERVICE && its_service != _service) {
+            ++iter;
+            continue;
+        }
+
+        // Skip if we're filtering by instance and this isn't the one
+        if (_instance != ANY_INSTANCE && its_instance != _instance) {
+            ++iter;
+            continue;
+        }
+
+        auto& [offering_client, requesting_clients] = iter->second;
+
+        bool should_erase = false;
+
+        // Check if the client is the offering client and we should remove it
+        if (_remove_offering && offering_client == _client) {
+            // Remove the entire entry since the offering client is gone
+            should_erase = true;
+        } else if (_remove_requesting && requesting_clients.erase(_client)) {
+            // If no more requesting clients, remove the entry
+            if (requesting_clients.empty()) {
+                should_erase = true;
+            }
+        }
+
+        if (should_erase) {
+            iter = pending_requests_.erase(iter);
+        } else {
+            ++iter;
+        }
+    }
 }
 
 void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const local_client_data& _peer_data) {
@@ -386,7 +577,7 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
                     == get_security()->is_client_allowed_to_request(&_peer_data.sec_client_, r.key_.service, r.key_.instance)) {
                     if (host_->has_client_requested(its_client, r.key_.service, r.key_.instance)) {
                         VSOMEIP_WARNING_P << " Client 0x" << hex4(its_client) << " has already requested service [" << r.key_ << "]";
-                        if (!host_->handle_service_rerequest(its_client, r.key_.service, r.key_.instance, r.key_.major)) {
+                        if (!handle_service_rerequest(its_client, r.key_.service, r.key_.instance, r.key_.major)) {
                             continue;
                         }
                     }
@@ -398,10 +589,6 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
                                   << " ~> skip message!";
                 }
             }
-            if (configuration_->is_security_enabled()) {
-                handle_credentials(its_client, its_allowed_requests);
-            }
-
             handle_requests(its_client, its_allowed_requests);
         } else {
             VSOMEIP_ERROR_P << "Request service deserialization failed, memory: " << utility::dump(_data, _size);
@@ -427,7 +614,7 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
                 auto its_service = reg.service_key_.service;
                 auto its_instance = reg.service_key_.instance;
 
-                if (reg.is_provided_ && !configuration_->is_offered_remote(its_service, its_instance)) {
+                if (reg.is_provided_ && !configuration_->is_offered_remote(reg.service_key_)) {
                     continue;
                 }
 
@@ -469,16 +656,6 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
         break;
     }
 
-    case protocol::id_e::RESEND_PROVIDED_EVENTS_ID: {
-        if (pending_remote_offer_id_t its_resend_command_data;
-            protocol::deserialize(its_resend_command_data, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
-            host_->on_resend_provided_events_response(its_resend_command_data);
-        } else {
-            VSOMEIP_ERROR_P << "Deserialization of resend provided events command failed, memory: " << utility::dump(_data, _size);
-        }
-        break;
-    }
-#ifndef VSOMEIP_DISABLE_SECURITY
     case protocol::id_e::UPDATE_SECURITY_POLICY_RESPONSE_ID: {
         if (uint32_t its_update_id; protocol::deserialize(its_update_id, _data + parsed_hdr_bytes, _size - parsed_hdr_bytes)) {
             on_security_update_response(its_update_id, its_client);
@@ -496,20 +673,21 @@ void routing_manager_stub::on_message(const byte_t* _data, length_t _size, const
         }
         break;
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
     default:
         VSOMEIP_ERROR_P << "Received an unhandled command (" << static_cast<int>(its_id) << ")";
     }
 }
 
 void routing_manager_stub::lazy_load(const std::string& _client_host) {
-#if !defined(VSOMEIP_DISABLE_SECURITY) && (defined(__linux__))
+#if defined(__linux__)
     std::scoped_lock lock{lazy_load_mtx_};
     if (configuration_->is_security_enabled() && !configuration_->is_security_external()) {
         auto& pm = *get_policy_manager();
         configuration_->lazy_load_security(_client_host, pm);
         configuration_->lazy_load_security(env_, pm); // necessary for lazy loading from inside android container
     }
+#else
+    (void)_client_host;
 #endif
 }
 
@@ -521,23 +699,25 @@ std::shared_ptr<security> routing_manager_stub::get_security() const {
     return host_->get_security();
 }
 
-void routing_manager_stub::on_deregister_application(client_t _client) {
+pending_offers_to_execute_t routing_manager_stub::on_deregister_application(client_t _client) {
+    pending_offers_to_execute_t its_pending_offers_to_execute;
     std::vector<local_offering_table::entry> services_to_report;
     {
         std::scoped_lock const guard{offerings_mutex_};
         services_to_report = offered_services_.remove_all_for_client(_client);
+        remove_pending_requests_unlocked(pending_request_removal_type_e::BOTH, _client);
+        remove_from_pinged_clients(_client, guard);
+        its_pending_offers_to_execute = remove_pending_offers_for_client(_client, guard);
     }
 
-    host_->remove_pending_requests(pending_request_removal_type_e::BOTH, _client);
-
     for (const auto& s : services_to_report) {
-        host_->on_stop_offer_service_unlocked(_client, s.service, s.instance, s.major, s.minor, false);
-        // remove_all_for_client() above already removed these entries from offered_services_, so
-        // on_stop_offer_service_unlocked() (which looks the entry up before removing it) would find
-        // nothing and skip the notification -- inform requesters directly instead.
+        host_->on_stop_offer_service_unlocked(_client, s.service, s.instance, s.major, s.minor);
+        // The routing manager only tears its own state down there; remove_all_for_client() above already removed these entries
+        // from offered_services_, so inform the requesters directly.
         inform_requesters(_client, s.service, s.instance, s.major, s.minor,
                           protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE);
     }
+    return its_pending_offers_to_execute;
 }
 
 void routing_manager_stub::on_offered_service_request(client_t _client, offer_type_e _offer_type) {
@@ -548,8 +728,8 @@ void routing_manager_stub::on_offered_service_request(client_t _client, offer_ty
     offered_services_.for_each_available(ANY_SERVICE, ANY_INSTANCE, ANY_MAJOR, ANY_MINOR, [&](const local_offering_table::entry& _entry) {
         // skip services which are offered on remote hosts
         if (_entry.client != VSOMEIP_ROUTING_CLIENT) {
-            uint16_t its_reliable_port = configuration_->get_reliable_port(_entry.service, _entry.instance);
-            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_entry.service, _entry.instance);
+            uint16_t its_reliable_port = configuration_->get_reliable_port(_entry.service, _entry.instance, _entry.major);
+            uint16_t its_unreliable_port = configuration_->get_unreliable_port(_entry.service, _entry.instance, _entry.major);
             bool has_port = (its_reliable_port != ILLEGAL_PORT || its_unreliable_port != ILLEGAL_PORT);
 
             if (_offer_type == offer_type_e::OT_ALL || (_offer_type == offer_type_e::OT_LOCAL && !has_port)
@@ -577,7 +757,6 @@ void routing_manager_stub::on_register_application(client_t _client, const boost
     VSOMEIP_INFO << "Application/Client " << hex4(_client) << " is registering" << its_address.str();
 
     std::vector<protocol::update_security_policy_view> its_requester_policy_updates;
-#ifndef VSOMEIP_DISABLE_SECURITY
     // distribute updated security config to new clients
     send_cached_security_policies(_client);
 
@@ -603,7 +782,6 @@ void routing_manager_stub::on_register_application(client_t _client, const boost
             }
         }
     }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
     // Get this clients starting session id.
     auto session = sessions_.track(_client);
@@ -629,14 +807,13 @@ void routing_manager_stub::remove_client_connections(client_t client_id) {
 }
 
 void routing_manager_stub::init_routing_endpoint() {
-    auto ep_mgr = host_->get_endpoint_manager();
     bool is_successful{true};
 
     auto create_root = [&](auto& _root, transport_protocol_e _protocol) {
         if (_root) {
             return; // already initialised, skip
         }
-        if (!ep_mgr->create_routing_root(_root, _protocol, is_socket_activated_, shared_from_this(), env_)) {
+        if (!routing_endpoint_manager_.create_routing_root(_root, _protocol, is_socket_activated_, shared_from_this(), env_)) {
             is_successful = false;
         }
     };
@@ -665,9 +842,6 @@ void routing_manager_stub::on_offer_service_unlocked(client_t _client, service_t
                  << static_cast<int>(_major) << "." << _minor << "]";
 
     offered_services_.add(_service, _instance, _major, _minor, _client);
-    if (configuration_->is_security_enabled()) {
-        distribute_credentials(_client, _service, _instance);
-    }
     inform_requesters(_client, _service, _instance, _major, _minor, protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE);
 }
 
@@ -682,28 +856,60 @@ bool routing_manager_stub::offer_service_if_established(client_t _client, servic
     return true;
 }
 
-void routing_manager_stub::on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                                 minor_version_t _minor) {
-    {
-        std::scoped_lock its_lock{offerings_mutex_};
-        on_stop_offer_service_unlocked(_client, _service, _instance, _major, _minor);
+namespace {
+// Drops the pending offer if _client is its new client, queues it into _offers if _client is its old client.
+// Returns true in both cases, so the caller erases it.
+bool resolve_pending_offer(versioned_service_instance_t const& _key, std::tuple<minor_version_t, client_t, client_t> const& _pending,
+                           client_t _client, std::string_view _reason, pending_offers_to_execute_t& _offers) {
+    auto const& [minor, new_client, old_client] = _pending;
+    if (new_client == _client) {
+        VSOMEIP_WARNING << "OFFER(" << hex4(new_client) << "): [" << _key << "." << minor
+                        << "] is not pending anymore as application: " << hex4(new_client) << " " << _reason
+                        << ". Dropping it! Still waiting for pong from application: " << hex4(old_client);
+        return true;
     }
+    if (old_client == _client) {
+        VSOMEIP_WARNING << "OFFER(" << hex4(new_client) << "): [" << _key << "." << minor
+                        << "] is not pending anymore as application: " << hex4(old_client) << " " << _reason << ". Offering again!";
+        _offers.emplace_front(new_client, _key.service, _key.instance, _key.major, minor);
+        return true;
+    }
+    return false;
+}
 }
 
-void routing_manager_stub::on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance,
-                                                          major_version_t _major, minor_version_t _minor) {
+pending_offers_to_execute_t routing_manager_stub::on_stop_offer_service(client_t _client, service_t _service, instance_t _instance,
+                                                                        major_version_t _major, minor_version_t _minor) {
+    std::scoped_lock its_lock{offerings_mutex_};
 
     VSOMEIP_INFO << "ON_STOP_OFFER_SERVICE(" << hex4(_client) << "): [" << hex4(_service) << "." << hex4(_instance) << ":"
                  << static_cast<int>(_major) << "." << _minor << "]";
 
-    if (auto found = offered_services_.find_entry(_service, _instance, _major);
-        found && found->client == _client && found->minor == _minor) {
-        offered_services_.remove(_service, _instance, _major);
-        inform_requesters(_client, _service, _instance, _major, _minor, protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE);
+    // Resolved under the same lock that removes the offer, so pending_offers_ and offered_services_ never disagree on the provider.
+    pending_offers_to_execute_t its_offers;
+    if (auto const found_pending = pending_offers_.find({_service, _instance, _major}); found_pending != pending_offers_.end()
+        && resolve_pending_offer(found_pending->first, found_pending->second, _client, "stopped offering it", its_offers)) {
+        pending_offers_.erase(found_pending);
     }
+
+    // A stop offer of another local client is reported by the routing manager, which does not tear the service down for it.
+    if (auto found = offered_services_.find_entry(_service, _instance, _major); found && found->client == _client) {
+        auto [stored_service, stored_instance, stored_major, stored_minor, stored_client] = *found;
+        if (stored_major != _major || stored_minor != _minor) {
+            VSOMEIP_WARNING_P << "Trying to delete service not matching exactly the one offered previously: [" << hex4(_service) << "."
+                              << hex4(_instance) << "." << static_cast<uint32_t>(_major) << "." << _minor
+                              << "] by application: " << hex4(_client) << ". Stored: [" << hex4(_service) << "." << hex4(_instance) << "."
+                              << static_cast<uint32_t>(stored_major) << "." << stored_minor << "]";
+        }
+        offered_services_.remove(_service, _instance, _major);
+        // Report the stored minor: clients only notify availability handlers registered for a minor <= the reported one.
+        inform_requesters(_client, _service, _instance, _major, stored_minor,
+                          protocol::routing_info_entry_type_e::RIE_DELETE_SERVICE_INSTANCE);
+    }
+    return its_offers;
 }
 
-void routing_manager_stub::send_client_credentials(const client_t _target, std::set<std::pair<uid_t, gid_t>>& _credentials) {
+void routing_manager_stub::send_client_credentials(const client_t _target, const std::set<std::pair<uid_t, gid_t>>& _credentials) const {
 
     if (auto its_endpoint = find_local_routing_endpoint(_target); its_endpoint) {
         its_endpoint->send(protocol::create_update_security_credentials_cmd(_target, _credentials));
@@ -712,14 +918,15 @@ void routing_manager_stub::send_client_credentials(const client_t _target, std::
     }
 }
 
-void routing_manager_stub::send_client_routing_info(const client_t _target, protocol::routing_info_entry_data _entry) {
+void routing_manager_stub::send_client_routing_info(const client_t _target, protocol::routing_info_entry_data _entry) const {
 
     std::vector<protocol::routing_info_entry_data> its_entries;
     its_entries.emplace_back(std::move(_entry));
     send_client_routing_info(_target, std::move(its_entries));
 }
 
-void routing_manager_stub::send_client_routing_info(const client_t _target, std::vector<protocol::routing_info_entry_data>&& _entries) {
+void routing_manager_stub::send_client_routing_info(const client_t _target,
+                                                    std::vector<protocol::routing_info_entry_data>&& _entries) const {
 
     if (auto its_target_endpoint = find_local_routing_endpoint(_target); its_target_endpoint) {
         its_target_endpoint->send(protocol::create_routing_info_cmd(VSOMEIP_ROUTING_CLIENT, std::move(_entries)));
@@ -728,23 +935,13 @@ void routing_manager_stub::send_client_routing_info(const client_t _target, std:
     }
 }
 
-void routing_manager_stub::distribute_credentials(client_t _hoster, service_t _service, instance_t _instance) {
-    std::set<std::pair<uid_t, gid_t>> its_credentials;
-    std::set<client_t> its_requesting_clients = host_->collect_requesters(_service, _instance, ANY_MAJOR);
-
-    // search for UID / GID linked with the client ID that offers the requested services
-    if (auto const its_sec_client = find_sec_client(_hoster); its_sec_client) {
-        std::pair<uid_t, gid_t> its_uid_gid;
-        its_uid_gid.first = its_sec_client->user;
-        its_uid_gid.second = its_sec_client->group;
-        its_credentials.insert(its_uid_gid);
-        for (auto its_requesting_client : its_requesting_clients) {
-            auto const its_requester_sec_client = find_sec_client(its_requesting_client);
-            if (its_requester_sec_client && !utility::compare(*its_sec_client, *its_requester_sec_client)) {
-                send_client_credentials(its_requesting_client, its_credentials);
-            }
-        }
+bool routing_manager_stub::is_credentials_needed(const std::optional<vsomeip_sec_client_t>& _provider, client_t _requester) const {
+    // Only a local (UDS) provider is checked against the credentials when the requester connects to it.
+    if (!configuration_->is_security_enabled() || !_provider || _provider->port != VSOMEIP_SEC_PORT_UNUSED) {
+        return false;
     }
+    auto const its_requester = find_sec_client(_requester);
+    return its_requester && !utility::compare(*_provider, *its_requester);
 }
 
 void routing_manager_stub::inform_requesters(client_t _hoster, service_t _service, instance_t _instance, major_version_t _major,
@@ -755,7 +952,7 @@ void routing_manager_stub::inform_requesters(client_t _hoster, service_t _servic
     bool has_guest_address{false};
     std::optional<vsomeip_sec_client_t> its_sec_client;
     if (_type == protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE) {
-        has_guest_address = host_->get_endpoint_manager()->get_guest(_hoster, its_address, its_port);
+        has_guest_address = get_guest(_hoster, its_address, its_port);
         its_sec_client = find_sec_client(_hoster);
     }
 
@@ -775,6 +972,10 @@ void routing_manager_stub::inform_requesters(client_t _hoster, service_t _servic
             its_entry.gid_ = its_sec_client->group;
         }
         its_entry.services_.push_back({.key_ = {_service, _instance, _major}, .minor_version_ = _minor});
+        if (is_credentials_needed(its_sec_client, its_requester)) {
+            std::set<std::pair<uid_t, gid_t>> its_credentials{{its_sec_client->user, its_sec_client->group}};
+            send_client_credentials(its_requester, its_credentials);
+        }
         send_client_routing_info(its_requester, std::move(its_entry));
     }
 }
@@ -815,16 +1016,57 @@ void routing_manager_stub::on_ping(client_t _client) {
 }
 
 void routing_manager_stub::on_pong(client_t _client) {
-    remove_from_pinged_clients(_client);
-    host_->on_pong(_client);
+    std::vector<std::pair<versioned_service_instance_t, std::set<client_t>>> requests_to_process;
+    {
+        std::scoped_lock its_lock{offerings_mutex_};
+        remove_from_pinged_clients(_client, its_lock);
+
+        std::erase_if(pending_offers_, [this, _client](const auto& service_iter) {
+            auto [minor, new_client, old_client] = service_iter.second;
+            if (old_client == _client) {
+                // received pong from an application were another application wants
+                // to offer its service, delete the other applications offer as
+                // the current offering application is still alive
+                VSOMEIP_ERROR << "OFFER(client " << get_client_info(new_client) << "): [" << service_iter.first << "." << minor
+                              << "] was rejected as application " << get_client_info(_client) << " is still alive";
+                return true;
+            }
+            return false;
+        });
+
+        std::erase_if(pending_requests_, [&requests_to_process, _client](auto& pending_request) {
+            auto& [its_key, its_value] = pending_request;
+            auto& [offering_client, requesting_clients] = its_value;
+            if (offering_client != _client) {
+                return false;
+            }
+            // Received pong from an application where another application wants to request its service. Defer request processing until
+            // after offerings_mutex_ is released to avoid lock-order inversion with rmi::mutex_ via host_ calls.
+            requests_to_process.emplace_back(its_key, std::move(requesting_clients));
+            return true;
+        });
+    }
+
+    for (const auto& [key, requesting_clients] : requests_to_process) {
+        auto [service_id, instance_id, major] = key;
+        protocol::service its_request(service_id, instance_id, major, ANY_MINOR);
+        std::set<protocol::service> requests;
+        requests.insert(its_request);
+
+        for (auto client_id : requesting_clients) {
+            host_->request_service(client_id, service_id, instance_id, major, ANY_MINOR);
+            handle_requests(client_id, requests);
+            VSOMEIP_INFO << "REQUEST(" << hex4(client_id) << "): [" << hex4(service_id) << "." << hex4(instance_id) << "."
+                         << static_cast<int>(major) << "] processed";
+        }
+    }
 }
 
-bool routing_manager_stub::send_ping(client_t _client) {
+bool routing_manager_stub::send_ping(client_t _client, [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock) {
 
     bool has_sent(false);
 
     if (auto its_endpoint = find_local_routing_endpoint(_client); its_endpoint) {
-        std::scoped_lock its_lock{pinged_clients_mutex_};
 
         if (pinged_clients_.count(_client) > 0) {
             // client was already pinged: don't ping again and wait for answer
@@ -865,14 +1107,14 @@ void routing_manager_stub::on_ping_timer_expired(boost::system::error_code const
 
     {
         // remove timed out clients
-        std::scoped_lock its_lock{pinged_clients_mutex_};
+        std::scoped_lock its_lock{offerings_mutex_};
         const std::chrono::steady_clock::time_point now(std::chrono::steady_clock::now());
 
         std::erase_if(pinged_clients_, [&now, this](const auto& _entry) {
             if ((now - _entry.second) >= std::chrono::milliseconds(VSOMEIP_DEFAULT_PING_TIMEOUT)) {
-                // Trigger the error under the pinged_clients_mutex_, to ensure that a concurrent clean-up
-                // of the client is not racing with this timer.
-                if (auto ep = host_->get_endpoint_manager()->find_routing_endpoint(_entry.first); ep) {
+                // Trigger the error under the offerings_mutex_, to ensure that a concurrent clean-up of the client is not racing with this
+                // timer.
+                if (auto ep = find_local_routing_endpoint(_entry.first); ep) {
                     VSOMEIP_WARNING << VSOMEIP_LOG_PREFIX << "::on_ping_timer_expired: Triggering a client error"
                                     << "for: " << hex4(_entry.first);
                     ep->request_cleanup(true);
@@ -900,8 +1142,8 @@ void routing_manager_stub::on_ping_timer_expired(boost::system::error_code const
     }
 }
 
-void routing_manager_stub::remove_from_pinged_clients(client_t _client) {
-    std::scoped_lock its_lock{pinged_clients_mutex_};
+void routing_manager_stub::remove_from_pinged_clients(client_t _client,
+                                                      [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock) {
     if (!pinged_clients_.size()) {
         return;
     }
@@ -924,58 +1166,44 @@ void routing_manager_stub::remove_from_pinged_clients(client_t _client) {
     pinged_clients_timer_.async_wait(std::bind(&routing_manager_stub::on_ping_timer_expired, this, std::placeholders::_1));
 }
 
-void routing_manager_stub::deregister_client(client_t _client) {
+pending_offers_to_execute_t
+routing_manager_stub::remove_pending_offers_for_client(client_t _client,
+                                                       [[maybe_unused]] std::scoped_lock<std::mutex> const& _offerings_lock) {
+    pending_offers_to_execute_t its_offers;
+    if (pending_offers_.size() == 0) {
+        return {};
+    }
+
+    std::erase_if(pending_offers_, [&its_offers, _client](auto const& pending_offer) {
+        auto const& [key, offer_info] = pending_offer;
+        return resolve_pending_offer(key, offer_info, _client, "is dead", its_offers);
+    });
+
+    return its_offers;
+}
+
+pending_offers_to_execute_t routing_manager_stub::deregister_client(client_t _client) {
     VSOMEIP_INFO << "Application/Client " << hex4(_client) << " is deregistering";
-    on_deregister_application(_client);
-    remove_from_pinged_clients(_client);
+
+    auto its_pending_offers_to_execute = on_deregister_application(_client);
+
+    // Following must not be called with offerings_mutex_ held to avoid lock-order inversion with rmi::mutex_ via host_ calls.
     remove_client_connections(_client);
+
     utility::release_client_id(configuration_->get_network(), _client);
+    return its_pending_offers_to_execute;
 }
 
-void routing_manager_stub::handle_credentials(const client_t _client, std::set<protocol::service>& _requests) {
-    if (!_requests.size()) {
-        return;
-    }
-
-    // TODO: This lock seems to be hiding a possible race condition with the offerings data structure
-    std::scoped_lock const guard{offerings_mutex_};
-    std::set<std::pair<uid_t, gid_t>> its_credentials;
-    if (auto const its_requester_sec_client = find_sec_client(_client); its_requester_sec_client) {
-        // determine credentials of offering clients using current routing info
-        std::set<client_t> its_offering_clients;
-
-        // search in local clients for the offering client
-        for (auto request : _requests) {
-            std::set<client_t> its_clients;
-            its_clients = host_->find_local_clients(request.service_, request.instance_, ANY_MAJOR);
-            for (auto its_client : its_clients) {
-                its_offering_clients.insert(its_client);
-            }
-        }
-
-        // search for UID / GID linked with the client ID that offers the requested services
-        for (auto its_offering_client : its_offering_clients) {
-            auto const its_sec_client = find_sec_client(its_offering_client);
-            if (its_sec_client && its_sec_client->port == VSOMEIP_SEC_PORT_UNUSED
-                && !utility::compare(*its_sec_client, *its_requester_sec_client)) {
-                its_credentials.insert(std::make_pair(its_sec_client->user, its_sec_client->group));
-            }
-        }
-
-        // send credentials to clients
-        if (!its_credentials.empty()) {
-            send_client_credentials(_client, its_credentials);
-        }
-    }
-}
-
-void routing_manager_stub::handle_requests(const client_t _client, std::set<protocol::service>& _requests) {
+void routing_manager_stub::handle_requests(const client_t _client, const std::set<protocol::service>& _requests) const {
 
     if (_requests.empty()) {
         return;
     }
 
     std::vector<protocol::routing_info_entry_data> its_entries;
+    std::set<std::pair<uid_t, gid_t>> its_credentials;
+    // Credentials and routing info are built from the same offered_services_ snapshot and sent within the same
+    // critical section, so they always describe the same providers.
     std::scoped_lock const guard{offerings_mutex_};
 
     for (auto const& request : _requests) {
@@ -995,7 +1223,7 @@ void routing_manager_stub::handle_requests(const client_t _client, std::set<prot
                     }
                     boost::asio::ip::address its_address;
                     port_t its_port{0};
-                    bool const has_guest_address = host_->get_endpoint_manager()->get_guest(e.client, its_address, its_port);
+                    bool const has_guest_address = get_guest(e.client, its_address, its_port);
                     auto const its_sec_client = find_sec_client(e.client);
                     protocol::routing_info_entry_data its_entry;
                     its_entry.type_ = protocol::routing_info_entry_type_e::RIE_ADD_SERVICE_INSTANCE;
@@ -1008,30 +1236,24 @@ void routing_manager_stub::handle_requests(const client_t _client, std::set<prot
                         its_entry.uid_ = its_sec_client->user;
                         its_entry.gid_ = its_sec_client->group;
                     }
+                    if (is_credentials_needed(its_sec_client, _client)) {
+                        its_credentials.emplace(its_sec_client->user, its_sec_client->group);
+                    }
                     its_entry.services_.push_back({.key_ = {request.service_, e.instance, e.major}, .minor_version_ = e.minor});
                     its_entries.emplace_back(std::move(its_entry));
                     return true;
                 });
     }
 
+    if (!its_credentials.empty()) {
+        send_client_credentials(_client, its_credentials);
+    }
     if (!its_entries.empty()) {
         send_client_routing_info(_client, std::move(its_entries));
     }
 }
 
-bool routing_manager_stub::send_provided_event_resend_request(client_t _client, pending_remote_offer_id_t _id) {
-
-    if (auto its_endpoint = find_local_routing_endpoint(_client); its_endpoint) {
-        return its_endpoint->send(protocol::create_resend_provided_events_cmd(VSOMEIP_ROUTING_CLIENT, _id));
-    } else {
-        VSOMEIP_WARNING_P << "Couldn't send provided event resend request to local client: 0x" << hex4(_client);
-    }
-
-    return false;
-}
-
-#ifndef VSOMEIP_DISABLE_SECURITY
-bool routing_manager_stub::is_policy_cached(uid_t _uid) {
+bool routing_manager_stub::is_policy_cached(uid_t _uid) const {
     {
         std::scoped_lock its_lock{updated_security_policies_mutex_};
         if (updated_security_policies_.count(_uid) > 0) {
@@ -1108,26 +1330,18 @@ bool routing_manager_stub::send_remove_security_policy_request(client_t _client,
 bool routing_manager_stub::add_requester_policies(uid_t _uid, gid_t _gid, const std::set<std::shared_ptr<policy>>& _policies) {
 
     std::scoped_lock its_lock{requester_policies_mutex_};
-    auto found_uid = requester_policies_.find(_uid);
-    if (found_uid != requester_policies_.end()) {
-        auto found_gid = found_uid->second.find(_gid);
-        if (found_gid != found_uid->second.end()) {
-            found_gid->second.insert(_policies.begin(), _policies.end());
-        } else {
-            found_uid->second[_gid] = _policies;
-        }
+    if (auto found_policies = requester_policies_.find({_uid, _gid}); found_policies != requester_policies_.end()) {
+        found_policies->second.insert(_policies.begin(), _policies.end());
     } else {
-        requester_policies_[_uid][_gid] = _policies;
+        requester_policies_[{_uid, _gid}] = _policies;
     }
 
     // Check whether clients with uid/gid are already connected.
     // If yes, update their policy
     std::unordered_set<client_t> its_clients;
-    if (auto epm = host_->get_endpoint_manager(); epm) {
-        for (auto const& [its_client, its_sec_client] : epm->get_connected_clients()) {
-            if (its_sec_client.port == VSOMEIP_SEC_PORT_UNUSED && its_sec_client.user == _uid && its_sec_client.group == _gid) {
-                its_clients.insert(its_client);
-            }
+    for (auto const& [its_client, its_sec_client] : get_connected_clients()) {
+        if (its_sec_client.port == VSOMEIP_SEC_PORT_UNUSED && its_sec_client.user == _uid && its_sec_client.group == _gid) {
+            its_clients.insert(its_client);
         }
     }
     if (!its_clients.empty()) {
@@ -1140,12 +1354,8 @@ bool routing_manager_stub::add_requester_policies(uid_t _uid, gid_t _gid, const 
 void routing_manager_stub::get_requester_policies(uid_t _uid, gid_t _gid, std::set<std::shared_ptr<policy>>& _policies) const {
 
     std::scoped_lock its_lock{requester_policies_mutex_};
-    auto found_uid = requester_policies_.find(_uid);
-    if (found_uid != requester_policies_.end()) {
-        auto found_gid = found_uid->second.find(_gid);
-        if (found_gid != found_uid->second.end()) {
-            _policies = found_gid->second;
-        }
+    if (auto found_policies = requester_policies_.find({_uid, _gid}); found_policies != requester_policies_.end()) {
+        _policies = found_policies->second;
     }
 }
 
@@ -1289,10 +1499,8 @@ bool routing_manager_stub::update_security_policy_configuration(uid_t _uid, gid_
 
     // determine currently connected clients
     std::unordered_set<client_t> its_clients_to_inform;
-    if (auto its_epm = host_->get_endpoint_manager(); its_epm) {
-        for (auto const& [its_client, _] : its_epm->get_connected_clients()) {
-            its_clients_to_inform.insert(its_client);
-        }
+    for (auto const& [its_client, _] : get_connected_clients()) {
+        its_clients_to_inform.insert(its_client);
     }
 
     // add handler
@@ -1347,10 +1555,8 @@ bool routing_manager_stub::remove_security_policy_configuration(uid_t _uid, gid_
 
             // determine currently connected clients
             std::unordered_set<client_t> its_clients_to_inform;
-            if (auto its_epm = host_->get_endpoint_manager(); its_epm) {
-                for (auto const& [its_client, _] : its_epm->get_connected_clients()) {
-                    its_clients_to_inform.insert(its_client);
-                }
+            for (auto const& [its_client, _] : get_connected_clients()) {
+                its_clients_to_inform.insert(its_client);
             }
 
             if (!its_clients_to_inform.empty()) {
@@ -1468,13 +1674,63 @@ void routing_manager_stub::on_security_update_response(pending_security_update_i
         }
     }
 }
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 std::shared_ptr<local_endpoint> routing_manager_stub::find_local_routing_endpoint(client_t _client) const {
-    if (auto epm = host_->get_endpoint_manager(); epm) {
-        return epm->find_routing_endpoint(_client);
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.find(_client);
+}
+
+void routing_manager_stub::add_local_routing_endpoint(std::shared_ptr<local_endpoint> _ep) {
+    auto const client = _ep->connected_client();
+    bool installed;
+    {
+        std::scoped_lock const its_endpoint_lock{routing_endpoint_mtx_};
+        installed = routing_endpoint_manager_.add(client, _ep);
     }
-    return nullptr;
+
+    // If _ep was only queued as pending (an old endpoint for this client is still being cleaned
+    // up), it is not yet the live routing endpoint: on_register_application must not run against
+    // it now. It is called once the pending endpoint is actually promoted, see
+    // remove_routing_endpoint.
+    if (installed) {
+        // _ep->peer_endpoint().port() - 1 because we need to pass the server port
+        on_register_application(client, _ep->peer_endpoint().address(), _ep->peer_endpoint().port() - 1);
+    }
+}
+
+void routing_manager_stub::remove_routing_endpoint(client_t _client) {
+    VSOMEIP_INFO_P << "client 0x" << hex4(_client);
+    std::shared_ptr<local_endpoint> promoted;
+    {
+        std::scoped_lock its_lock{routing_endpoint_mtx_};
+        promoted = routing_endpoint_manager_.remove(_client);
+    }
+
+    // on_register_application must run for the now-installed endpoint, mirroring add_local_routing_endpoint. Must happen outside the
+    // lock: it re-enters via find_local_routing_endpoint, which re-acquires routing_endpoint_mtx_.
+    if (promoted) {
+        on_register_application(_client, promoted->peer_endpoint().address(), promoted->peer_endpoint().port() - 1);
+    }
+}
+
+std::unordered_map<client_t, vsomeip_sec_client_t> routing_manager_stub::get_connected_clients() const {
+    std::scoped_lock its_lock(routing_endpoint_mtx_);
+    return routing_endpoint_manager_.get_connected_clients();
+}
+
+async::hook routing_manager_stub::flush_routing_endpoints() {
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.flush();
+}
+
+bool routing_manager_stub::get_guest(client_t _client, boost::asio::ip::address& _address, port_t& _port) const {
+    std::scoped_lock const lock{routing_endpoint_mtx_};
+    return routing_endpoint_manager_.get_guest(_client, _address, _port);
+}
+
+void routing_manager_stub::print_status() const {
+    std::scoped_lock const its_lock{routing_endpoint_mtx_};
+    routing_endpoint_manager_.print_status();
 }
 
 std::optional<vsomeip_sec_client_t> routing_manager_stub::find_sec_client(client_t _client) const {

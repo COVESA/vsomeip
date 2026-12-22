@@ -59,8 +59,16 @@ void tcp_client_endpoint_impl::start() {
 }
 
 void tcp_client_endpoint_impl::restart(bool _force) {
+    restart(_force, std::nullopt);
+}
+
+void tcp_client_endpoint_impl::restart_and_notify(disconnect_reason_e _reason) {
+    restart(false, _reason);
+}
+
+void tcp_client_endpoint_impl::restart(bool _force, std::optional<disconnect_reason_e> _reason) {
     auto self = std::dynamic_pointer_cast<tcp_client_endpoint_impl>(shared_from_this());
-    auto restart_func = [self, _force] {
+    auto restart_func = [self, _force, _reason] {
         if (self->sending_blocked_) {
             VSOMEIP_INFO << VSOMEIP_LOG_PREFIX << "::restart: Not restarting stopped endpoint, remote: " << self->get_address_port_remote()
                          << ", endpoint > " << self.get();
@@ -77,6 +85,11 @@ void tcp_client_endpoint_impl::restart(bool _force) {
                 VSOMEIP_WARNING << "Maximum number of aborted restarts [" << self->tcp_restart_aborts_max_
                                 << "] reached! its_connect_duration: " << its_connect_duration;
             }
+        }
+        // Only a working connection has something to report: a connecting endpoint was either never
+        // established or already reported its disconnect.
+        if (_reason && (self->state_ == cei_state_e::CONNECTED || self->state_ == cei_state_e::ESTABLISHED)) {
+            self->notify_disconnect(*_reason);
         }
         std::string address_port_local;
         {
@@ -351,10 +364,10 @@ void tcp_client_endpoint_impl::send_queued(std::pair<message_buffer_ptr_t, uint3
     }
 }
 
-void tcp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void tcp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
-    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _method, _debouncing,
+    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _major, _method, _debouncing,
                                                    _maximum_retention);
 }
 
@@ -427,6 +440,11 @@ void tcp_client_endpoint_impl::receive_cbk(boost::system::error_code const& _err
                                            size_t _recv_buffer_size) {
     if (_error == boost::asio::error::operation_aborted) {
         // endpoint was stopped
+        return;
+    }
+    if (stop_mode_ != stop_mode_e::RUNNING) {
+        VSOMEIP_INFO_P << "Endpoint stopped, dropping " << _bytes << " received bytes, remote: " << get_address_port_remote()
+                       << ", endpoint > " << this;
         return;
     }
 
@@ -739,7 +757,7 @@ void tcp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             update_last_departure();
 
             if (queue_.empty()) {
-                is_sending_ = false;
+                on_queue_drained_unlocked();
             } else {
                 auto its_entry = get_front();
                 if (its_entry.first) {
@@ -752,7 +770,11 @@ void tcp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
     } else {
         is_sending_ = false;
 
-        if (_error == boost::asio::error::operation_aborted) {
+        if (abort_drain_unlocked()) {
+            VSOMEIP_WARNING_P << "Send error while draining stopped endpoint (" << _error.value() << "): " << _error.message()
+                              << ", remote: " << get_remote_information() << ", endpoint > " << this;
+            close_socket(false, true);
+        } else if (_error == boost::asio::error::operation_aborted) {
             // endpoint was stopped
             close_socket(false, false);
         } else {

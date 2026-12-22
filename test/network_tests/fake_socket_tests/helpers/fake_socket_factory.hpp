@@ -78,6 +78,14 @@ public:
     // logic must observe real elapsed time (not a frozen fake clock).
 
 private:
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const& _name) override {
+        auto io = std::make_unique<boost::asio::io_context>();
+        if (auto sm = socket_manager_.lock()) {
+            sm->register_io_context(_name, io.get());
+        }
+        return io;
+    }
+
     std::shared_ptr<abstract_netlink_connector> create_netlink_connector(boost::asio::io_context& _io, const boost::asio::ip::address&,
                                                                          const boost::asio::ip::address&, bool) override {
         if (auto sm = socket_manager_.lock(); sm) {

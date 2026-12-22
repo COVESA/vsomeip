@@ -48,8 +48,8 @@ public:
 
 private:
     void send_queued(std::pair<message_buffer_ptr_t, uint32_t>& _entry);
-    void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
-                                            std::chrono::nanoseconds* _maximum_retention) const;
+    void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                            std::chrono::nanoseconds* _debouncing, std::chrono::nanoseconds* _maximum_retention) const;
     void connect();
     void receive() override;
     void receive(std::shared_ptr<message_buffer_t> _recv_buffer);

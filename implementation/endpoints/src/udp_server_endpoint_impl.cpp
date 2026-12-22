@@ -212,7 +212,7 @@ void udp_server_endpoint_impl::start() {
 
 void udp_server_endpoint_impl::stop(bool /*_due_to_error*/) {
     VSOMEIP_INFO_P << instance_name_ << "lifecycle_idx=" << lifecycle_idx_.load();
-    std::scoped_lock its_lock(sync_);
+    std::scoped_lock its_lock(mutex_, sync_);
     stop_unlocked();
     VSOMEIP_INFO_P << instance_name_ << "Done, lifecycle_idx=" << lifecycle_idx_.load();
 }
@@ -222,15 +222,9 @@ void udp_server_endpoint_impl::restart(bool _force) {
 
     VSOMEIP_INFO_P << instance_name_ << "lifecycle_idx=" << lifecycle_idx_.load();
 
-    // `mutex_` guards the targets whose sending flags are reset below, `sync_` the socket;
     std::scoped_lock its_lock(mutex_, sync_);
 
     stop_unlocked();
-
-    // reset sending flag for all targets
-    for (auto& [its_target, its_data] : targets_) {
-        its_data.is_sending_ = false;
-    }
 
     boost::system::error_code its_error;
     init_unlocked(local_, its_error);
@@ -263,7 +257,7 @@ void udp_server_endpoint_impl::start_unlocked() {
     is_stopped_ = false;
     VSOMEIP_INFO_P << instance_name_ << "Start unicast data handler, lifecycle_idx=" << lifecycle_idx_.load() << ", "
                    << unicast_socket_.get();
-    receive_unicast_unlocked(nullptr);
+    receive_unicast_unlocked(nullptr, nullptr);
 
     VSOMEIP_INFO_P << instance_name_ << "Join " << joined_.size() << " groups";
     std::vector<boost::asio::ip::address> its_to_rejoin;
@@ -277,7 +271,11 @@ void udp_server_endpoint_impl::start_unlocked() {
 }
 
 void udp_server_endpoint_impl::stop_unlocked() {
-    // The caller must hold the lock
+    // The caller must hold two locks: `mutex_` and `sync_`
+
+    // also when already stopped: whatever was queued since then must not leave on the next socket
+    clear_targets_unlocked();
+    clear_client_targets();
 
     if (is_stopped_) {
         VSOMEIP_INFO_P << instance_name_ << "Already stopped";
@@ -294,27 +292,31 @@ void udp_server_endpoint_impl::stop_unlocked() {
     tp_reassembler_->stop();
 }
 
-void udp_server_endpoint_impl::receive_unicast_unlocked(std::shared_ptr<message_buffer_t> _unicast_recv_buffer) {
+void udp_server_endpoint_impl::receive_unicast_unlocked(std::shared_ptr<message_buffer_t> _unicast_recv_buffer,
+                                                        std::shared_ptr<endpoint_type> _unicast_sender) {
     // The caller must hold the lock
 
     if (!_unicast_recv_buffer) {
         _unicast_recv_buffer = std::make_shared<message_buffer_t>(VSOMEIP_UDP_BUFFER_SIZE, 0);
     }
+    if (!_unicast_sender) {
+        _unicast_sender = std::make_shared<endpoint_type>();
+    }
 
     if (unicast_socket_ && unicast_socket_->is_open()) {
         unicast_socket_->async_receive_from(
-                boost::asio::buffer(_unicast_recv_buffer->data(), _unicast_recv_buffer->size()), unicast_remote_,
-                [self = shared_ptr(), _unicast_recv_buffer, lifecycle_idx = lifecycle_idx_.load()](const boost::system::error_code& _error,
-                                                                                                   size_t _bytes) {
+                boost::asio::buffer(_unicast_recv_buffer->data(), _unicast_recv_buffer->size()), *_unicast_sender,
+                [self = shared_ptr(), _unicast_recv_buffer, _unicast_sender,
+                 lifecycle_idx = lifecycle_idx_.load()](const boost::system::error_code& _error, size_t _bytes) {
                     bool repeat = false;
 
                     if (lifecycle_idx == self->lifecycle_idx_.load() && _error != boost::asio::error::eof
                         && _error != boost::asio::error::connection_reset && _error != boost::asio::error::operation_aborted) {
-                        self->on_unicast_received(_error, _bytes, *_unicast_recv_buffer);
+                        self->on_unicast_received(_error, _bytes, *_unicast_recv_buffer, *_unicast_sender);
 
                         std::scoped_lock its_lock(self->sync_);
                         if (lifecycle_idx == self->lifecycle_idx_.load()) {
-                            self->receive_unicast_unlocked(_unicast_recv_buffer);
+                            self->receive_unicast_unlocked(_unicast_recv_buffer, _unicast_sender);
                             repeat = true;
                         }
                     }
@@ -450,14 +452,15 @@ bool udp_server_endpoint_impl::send_queued_unlocked(const target_data_iterator_t
         auto its_target = _it->first;
 
         _it->second.is_sending_ = true;
-        unicast_socket_->async_send_to(boost::asio::buffer(its_buffer->data(), its_buffer->size()), its_target,
-                                       [its_me, its_buffer, its_target](const boost::system::error_code& _error, size_t _bytes) {
-                                           if (!_error && its_me->on_unicast_sent_ && !its_target.address().is_multicast()) {
-                                               its_me->on_unicast_sent_(its_buffer->data(), static_cast<uint32_t>(_bytes),
-                                                                        its_target.address());
-                                           }
-                                           its_me->send_cbk(its_target, _error, _bytes);
-                                       });
+        unicast_socket_->async_send_to(
+                boost::asio::buffer(its_buffer->data(), its_buffer->size()), its_target,
+                [its_me, its_buffer, its_target, token = targets_token_](const boost::system::error_code& _error, size_t _bytes) {
+                    if (!_error && its_me->on_unicast_sent_ && !its_target.address().is_multicast()) {
+                        its_me->on_unicast_sent_(its_buffer->data(), static_cast<uint32_t>(_bytes), its_target.address());
+                    }
+
+                    its_me->send_cbk(its_target, token, _error, _bytes);
+                });
         return true;
     } else {
         VSOMEIP_ERROR_P << instance_name_ << " Failed to cast to udp_server_endpoint_impl";
@@ -465,14 +468,15 @@ bool udp_server_endpoint_impl::send_queued_unlocked(const target_data_iterator_t
     }
 }
 
-void udp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void udp_server_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
 
     // Shall not use the lock
 
     configuration_->get_configured_timing_responses(_service, udp_server_endpoint_base_impl::local_.address().to_string(),
-                                                    udp_server_endpoint_base_impl::local_.port(), _method, _debouncing, _maximum_retention);
+                                                    udp_server_endpoint_base_impl::local_.port(), _major, _method, _debouncing,
+                                                    _maximum_retention);
 }
 
 bool udp_server_endpoint_impl::is_joined(const std::string& _address) const {
@@ -547,41 +551,19 @@ void udp_server_endpoint_impl::leave(const std::string& _address) {
     }
 }
 
-void udp_server_endpoint_impl::add_default_target(service_t _service, const std::string& _address, uint16_t _port) {
-    std::scoped_lock its_lock(sync_);
-    endpoint_type its_endpoint(boost::asio::ip::make_address(_address), _port);
-    default_targets_[_service] = its_endpoint;
-}
-
-void udp_server_endpoint_impl::remove_default_target(service_t _service) {
-    std::scoped_lock its_lock(sync_);
-    default_targets_.erase(_service);
-}
-
-bool udp_server_endpoint_impl::get_default_target(service_t _service, udp_server_endpoint_impl::endpoint_type& _target) const {
-    std::scoped_lock its_lock(sync_);
-    bool is_valid(false);
-    auto find_service = default_targets_.find(_service);
-    if (find_service != default_targets_.end()) {
-        _target = find_service->second;
-        is_valid = true;
-    }
-    return is_valid;
-}
-
 uint16_t udp_server_endpoint_impl::get_local_port() const {
     std::scoped_lock its_lock(sync_);
     return local_.port();
 }
 
 void udp_server_endpoint_impl::on_unicast_received(const boost::system::error_code& _error, size_t _bytes,
-                                                   const message_buffer_t& _unicast_recv_buffer) {
+                                                   const message_buffer_t& _unicast_recv_buffer, const endpoint_type& _unicast_sender) {
     // The caller shall not hold the lock
 
     if (_error) {
         VSOMEIP_ERROR_P << instance_name_ << _error.message();
     } else {
-        on_message_received_unlocked(_error, _bytes, false, unicast_remote_, _unicast_recv_buffer);
+        on_message_received_unlocked(_error, _bytes, false, _unicast_sender, _unicast_recv_buffer);
     }
 }
 

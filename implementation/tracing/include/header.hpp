@@ -5,17 +5,18 @@
 
 #pragma once
 
-#include <memory>
+#include <cstddef>
 
 #include <vsomeip/primitive_types.hpp>
 
-#include <boost/asio/ip/address_v4.hpp>
+#include <boost/asio/ip/address.hpp>
 
 #define VSOMEIP_TRACE_HEADER_SIZE 10
 
 namespace vsomeip_v3 {
 
 class boardnet_endpoint;
+class endpoint_definition;
 class local_endpoint;
 
 namespace trace {
@@ -23,11 +24,12 @@ namespace trace {
 enum class protocol_e : uint8_t { local = 0x0, udp = 0x1, tcp = 0x2, unknown = 0xFF };
 
 struct header {
-    bool prepare(const std::shared_ptr<boardnet_endpoint>& _endpoint, bool _is_sending, instance_t _instance, protocol_e _protocol);
-    bool prepare(const boardnet_endpoint* _endpoint, bool _is_sending, instance_t _instance, protocol_e _protocol);
-    bool prepare(const std::shared_ptr<local_endpoint>& _endpoint, bool _is_sending, instance_t _instance);
-    bool prepare(const local_endpoint* _endpoint, bool _is_sending, instance_t _instance);
-    void prepare(const boost::asio::ip::address_v4& _address, uint16_t _port, protocol_e _protocol, bool _is_sending, instance_t _instance);
+    void prepare(const boardnet_endpoint& _endpoint, instance_t _instance);
+    void prepare(const endpoint_definition& _target, instance_t _instance);
+    void prepare(const local_endpoint& _endpoint, client_t _sending_client, instance_t _instance);
+    void prepare(const boost::asio::ip::address& _address, uint16_t _port, protocol_e _protocol, std::size_t _subscriber_count,
+                 instance_t _instance);
+    void prepare_local(client_t _sending_client, client_t _receiving_client, uint16_t _port, instance_t _instance);
 
     byte_t data_[VSOMEIP_TRACE_HEADER_SIZE];
 };

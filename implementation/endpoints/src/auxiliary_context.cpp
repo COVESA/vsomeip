@@ -13,18 +13,19 @@
 
 #include <vsomeip/internal/logger.hpp>
 
-vsomeip_v3::auxiliary_context::auxiliary_context(int thread_niceness) : thread_niceness_(thread_niceness) { }
+vsomeip_v3::auxiliary_context::auxiliary_context(std::unique_ptr<boost::asio::io_context> _context, int thread_niceness) :
+    context_(std::move(_context)), thread_niceness_(thread_niceness) { }
 
 vsomeip_v3::auxiliary_context::~auxiliary_context() {
     stop();
 }
 
 boost::asio::io_context& vsomeip_v3::auxiliary_context::get_context() {
-    return context_;
+    return *context_;
 }
 
 void vsomeip_v3::auxiliary_context::start() {
-    context_.restart();
+    context_->restart();
 
     thread_ = std::thread([this]() mutable {
 #if defined(__linux__) || defined(__QNX__)
@@ -36,8 +37,8 @@ void vsomeip_v3::auxiliary_context::start() {
                      << ", tid " << std::dec << static_cast<int>(syscall(SYS_gettid))
 #endif
                 ;
-        boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_guard(context_.get_executor());
-        context_.run();
+        boost::asio::executor_work_guard<boost::asio::io_context::executor_type> work_guard(context_->get_executor());
+        context_->run();
 
         VSOMEIP_INFO << "Stopped thread m_auxiliary, id " << std::hex << std::this_thread::get_id()
 #if defined(__linux__)
@@ -48,7 +49,7 @@ void vsomeip_v3::auxiliary_context::start() {
 }
 
 void vsomeip_v3::auxiliary_context::stop() {
-    context_.stop();
+    context_->stop();
 
     try {
         auto thread_id = thread_.get_id();

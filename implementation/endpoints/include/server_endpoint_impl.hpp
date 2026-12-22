@@ -78,10 +78,11 @@ public:
     bool is_established_or_connected() const;
     void set_established(bool _established);
     void set_connected(bool _connected);
+    async::hook stop_after_drain();
     bool send(const uint8_t* _data, uint32_t _size);
     bool send(const std::vector<byte_t>& _cmd_header, const byte_t* _data, uint32_t _size);
 
-    bool flush(endpoint_type _it);
+    bool flush(endpoint_type _key, uint32_t _token);
 
     size_t get_queue_size() const;
 
@@ -90,18 +91,17 @@ public:
 
 public:
     void connect_cbk(boost::system::error_code const& _error);
-    void send_cbk(const endpoint_type _key, boost::system::error_code const& _error, size_t _bytes);
-    void flush_cbk(endpoint_type _key, const boost::system::error_code& _error_code);
+    void send_cbk(const endpoint_type _key, uint32_t _token, boost::system::error_code const& _error, size_t _bytes);
+    void flush_cbk(endpoint_type _key, uint32_t _token, const boost::system::error_code& _error_code);
 
 protected:
     // The caller must hold the `mutex_` lock
     virtual bool send_intern(endpoint_type _target, const byte_t* _data, uint32_t _port);
     // The caller must hold the `mutex_` lock
     virtual bool send_queued(const target_data_iterator_type _it) = 0;
-    virtual void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
+    virtual void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                                    std::chrono::nanoseconds* _debouncing,
                                                     std::chrono::nanoseconds* _maximum_retention) const = 0;
-
-    virtual bool get_default_target(service_t _service, endpoint_type& _target) const = 0;
 
     virtual void print_status() = 0;
 
@@ -119,6 +119,9 @@ protected:
     // The caller must hold the `mutex_` lock
     target_data_iterator_type find_or_create_target_unlocked(endpoint_type _target);
 
+    // The caller must hold the `mutex_` lock
+    void clear_targets_unlocked();
+
     static clients_key_t to_clients_key(service_t its_service, method_t its_method, client_t its_client);
 
     // Sets the target endpoint of the given client.
@@ -133,6 +136,8 @@ protected:
     void clear_client_targets();
 
     target_data_type targets_;
+    // Bumped when all `targets_` are dropped, so completions issued before cannot act on new targets. Guarded by `mutex_`
+    uint32_t targets_token_{0};
 
     mutable std::mutex mutex_;
 

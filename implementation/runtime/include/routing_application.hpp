@@ -11,6 +11,7 @@
 #include "../../security/include/policy_manager_impl.hpp"
 #include "../../security/include/security.hpp"
 
+#include <vsomeip/application.hpp>
 #include <vsomeip/enumeration_types.hpp>
 #include <vsomeip/payload.hpp>
 #include <vsomeip/handler.hpp>
@@ -54,14 +55,10 @@ public:
     async::hook stop() const;
 
     void set_routing_state(routing_state_internal_e _routing_state) const;
-    bool update_service_configuration(service_t _service, instance_t _instance, uint16_t _port, bool _reliable, bool _magic_cookies_enabled,
-                                      bool _offer) const;
 
-#ifndef VSOMEIP_DISABLE_SECURITY
     void update_security_policy_configuration(uint32_t _uid, uint32_t _gid, std::shared_ptr<policy> _policy,
                                               std::shared_ptr<payload> _payload, const security_update_handler_t& _handler) const;
     void remove_security_policy_configuration(uint32_t _uid, uint32_t _gid, const security_update_handler_t& _handler) const;
-#endif
 
     void register_message_acceptance_handler(const message_acceptance_handler_t& _handler) const;
     void register_sd_acceptance_handler(const sd_acceptance_handler_t& _handler) const;
@@ -69,6 +66,7 @@ public:
     void register_reboot_notification_handler(const reboot_notification_handler_t& _handler) const;
     void set_sd_acceptance_required(const remote_info_t& _remote, const std::string& _path, bool _enable) const;
     void set_sd_acceptance_required(const remote_info_t& _remote);
+    application::sd_acceptance_map_type_t get_sd_acceptance_required() const;
 
     void register_routing_ready_handler(const routing_ready_handler_t& _handler) const;
     void register_routing_state_handler(const routing_state_handler_t& _handler) const;

@@ -350,13 +350,9 @@
     Id                 xx xx
 
 
-## VSOMEIP_RESEND_PROVIDED_EVENTS (0x22)
+## VSOMEIP_RESEND_PROVIDED_EVENTS (0x22) (Deprecated since 3.8.2)
 
-    Command            22
-    Version            xx xx
-    Client             xx xx
-    Size               04 00 00 00
-    PendingOfferId     xx xx xx xx
+`<unused>`
 
 
 ## VSOMEIP_UPDATE_SECURITY_POLICY (0x23)

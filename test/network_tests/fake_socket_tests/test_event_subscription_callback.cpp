@@ -904,6 +904,71 @@ TEST_F(test_subscription_sec_client, sec_client_is_reported_when_the_subscriber_
     // the identity must still come from the dying connection, not from a default-constructed sec_client
     EXPECT_TRUE(sec_record_.wait_for_any(sec_subscription{its_subscribe.client_, its_subscribe.sec_client_, false})) << sec_record_;
 }
+
+TEST_F(test_subscription_sec_client, sec_client_stays_valid_until_an_async_subscription_is_answered) {
+    /**
+     * An async subscription handler may defer its work (CommonAPI moves it to its main loop) and read
+     * the sec_client only then. A dangling sec_client showed up as a garbage uid in the provider.
+     * 1. Server installs an async handler that keeps the sec_client pointer and env reference and does not answer yet
+     * 2. Client subscribes to field_one
+     * 3. Client sends a request, so the server dispatcher moves on to the next handler
+     * 4. The message handler reads the kept sec_client and env, they must still hold the subscriber identity
+     * 5. Server accepts, client is subscribed
+     **/
+    start_apps();
+
+    struct pending_subscription {
+        vsomeip_sec_client_t const* sec_client_{nullptr};
+        std::string const* env_{nullptr};
+        std::function<void(bool)> accept_;
+        attribute_recorder<sec_subscription> seen_;
+        attribute_recorder<sec_subscription> read_later_;
+        attribute_recorder<std::string> env_seen_;
+        attribute_recorder<std::string> env_read_later_;
+    };
+    auto pending = std::make_shared<pending_subscription>();
+
+    server_->get_application()->register_async_subscription_handler(
+            field_one_.si_.service_, field_one_.si_.instance_, field_one_.eventgroup_id_,
+            [pending](client_t _client, vsomeip_sec_client_t const* _sec_client, std::string const& _env, bool _subscribed,
+                      std::function<void(bool)> _accept) {
+                if (!_subscribed) {
+                    _accept(true);
+                    return;
+                }
+                pending->sec_client_ = _sec_client;
+                pending->env_ = &_env;
+                pending->accept_ = std::move(_accept);
+                pending->env_seen_.record(_env);
+                pending->seen_.record({_client, *_sec_client, true});
+            });
+    method_t const read_method{0x55};
+    server_->get_application()->register_message_handler(interface_.instance_.service_, interface_.instance_.instance_, read_method,
+                                                         [pending](std::shared_ptr<vsomeip::message> const& _request) {
+                                                             pending->env_read_later_.record(*pending->env_);
+                                                             pending->read_later_.record(
+                                                                     {_request->get_client(), *pending->sec_client_, true});
+                                                         });
+    server_->offer(interface_);
+
+    client_->request_service(interface_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_.instance_)));
+    client_->subscribe_field(field_one_);
+    ASSERT_TRUE(pending->seen_.wait_for([](auto const& _r) { return !_r.empty(); }));
+
+    client_->send_request(request{.service_instance_ = interface_.instance_,
+                                  .method_ = read_method,
+                                  .message_type_ = vsomeip::message_type_e::MT_REQUEST,
+                                  .reliability_ = true,
+                                  .payload_{}});
+    ASSERT_TRUE(pending->read_later_.wait_for([](auto const& _r) { return !_r.empty(); }));
+    EXPECT_EQ(*pending->read_later_.last(), *pending->seen_.last());
+    EXPECT_EQ(*pending->env_read_later_.last(), *pending->env_seen_.last());
+
+    pending->accept_(true);
+    EXPECT_TRUE(client_->subscription_record_.wait_for_last(event_subscription::successfully_subscribed_to(field_one_)));
+}
+
 TEST_F(test_event_subscription_callback_local, stale_subscription_callback_does_not_send_ack_after_server_reconnect) {
     /**
      * rmc::on_message() must discard a subscription callback that outlives a server

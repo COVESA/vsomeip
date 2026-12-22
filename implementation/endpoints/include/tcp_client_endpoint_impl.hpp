@@ -6,6 +6,7 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -31,6 +32,8 @@ public:
     void init();
     void start();
     void restart(bool _force);
+    /// Same as restart(false), but reports the disconnect to the host if the connection is actually restarted.
+    void restart_and_notify(disconnect_reason_e _reason);
 
     uint16_t get_local_port() const;
 
@@ -43,9 +46,10 @@ public:
     void send_cbk(boost::system::error_code const& _error, size_t _bytes, const message_buffer_ptr_t& _sent_msg);
 
 private:
+    void restart(bool _force, std::optional<disconnect_reason_e> _reason);
     void send_queued(std::pair<message_buffer_ptr_t, uint32_t>& _entry);
-    void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
-                                            std::chrono::nanoseconds* _maximum_retention) const;
+    void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                            std::chrono::nanoseconds* _debouncing, std::chrono::nanoseconds* _maximum_retention) const;
     bool is_magic_cookie(const message_buffer_ptr_t& _recv_buffer, size_t _offset) const;
     void send_magic_cookie(message_buffer_ptr_t& _buffer);
 

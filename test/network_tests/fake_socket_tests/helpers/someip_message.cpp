@@ -163,6 +163,26 @@ std::vector<unsigned char> construct_offer(event_ids const& _offer, boost::asio:
     return std::vector<unsigned char>(serializer.get_data(), serializer.get_data() + serializer.get_size());
 }
 
+std::vector<unsigned char> construct_subscription_answers(std::vector<std::pair<event_ids, bool>> const& _answers) {
+    auto its_current_message = std::make_shared<vsomeip_v3::sd::message_impl>();
+
+    for (auto const& [its_answered, is_ack] : _answers) {
+        auto its_entry = std::make_shared<vsomeip_v3::sd::eventgroupentry_impl>();
+        its_entry->set_type(vsomeip_v3::sd::entry_type_e::SUBSCRIBE_EVENTGROUP_ACK);
+        its_entry->set_service(its_answered.si_.service_);
+        its_entry->set_instance(its_answered.si_.instance_);
+        its_entry->set_eventgroup(its_answered.eventgroup_id_);
+        its_entry->set_major_version(its_answered.si_.major_);
+        its_entry->set_ttl(is_ack ? 3 : 0);
+
+        its_current_message->add_entry_data(std::static_pointer_cast<vsomeip_v3::sd::entry_impl>(its_entry), {});
+    }
+
+    vsomeip_v3::serializer serializer{VSOMEIP_DEFAULT_BUFFER_SHRINK_THRESHOLD};
+    serializer.serialize(its_current_message.get());
+    return std::vector<unsigned char>(serializer.get_data(), serializer.get_data() + serializer.get_size());
+}
+
 std::ostream& operator<<(std::ostream& _out, someip_message const& _m) {
     if (_m.msg_) {
         _out << "someip-message: { type: " << to_string(_m.msg_->get_message_type()) << ", service: " << hex4(_m.msg_->get_service())

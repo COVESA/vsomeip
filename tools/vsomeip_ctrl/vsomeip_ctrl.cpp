@@ -212,7 +212,6 @@ private:
         case vsomeip::message_type_e::MT_RESPONSE:
         case vsomeip::message_type_e::MT_ERROR:
             return true;
-            break;
         case vsomeip::message_type_e::MT_UNKNOWN:
         case vsomeip::message_type_e::MT_ERROR_ACK:
         case vsomeip::message_type_e::MT_RESPONSE_ACK:
@@ -221,7 +220,6 @@ private:
         case vsomeip::message_type_e::MT_REQUEST_ACK:
         default:
             return false;
-            break;
         }
     }
 
@@ -248,10 +246,8 @@ private:
                 return false;
             }
             return true;
-            break;
         default:
             return true;
-            break;
         }
     }
 
@@ -307,7 +303,6 @@ int main(int argc, char** argv) {
         if (arg == "--help" || arg == "-h") {
             print_help(argv[0]);
             exit(EXIT_SUCCESS);
-            break;
         } else if (arg == "--message" || arg == "-m") {
             std::string message(argv[i + 1]);
             for (unsigned int i = 0; i < message.length(); i += 2) {

@@ -49,7 +49,8 @@ private:
     boost::asio::steady_timer cleanup_timer_;
 
     std::mutex mutex_;
-    std::map<boost::asio::ip::address, std::map<uint16_t, std::map<uint64_t, std::pair<session_t, tp_message>>>> tp_messages_;
+    // (address, port, tp message id) -> (session, message)
+    std::map<std::tuple<boost::asio::ip::address, uint16_t, uint64_t>, std::pair<session_t, tp_message>> tp_messages_;
 };
 
 } // namespace tp

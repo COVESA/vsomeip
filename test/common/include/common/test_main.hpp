@@ -20,6 +20,12 @@
 #include "timeout_detector.hpp"
 #endif
 
+#ifdef USE_DLT
+#include <dlt/dlt.h>
+#endif
+
+#include <vsomeip/internal/logger.hpp>
+
 /**
  * @brief Template for test main
  *
@@ -47,6 +53,9 @@
 [[nodiscard]] inline int test_main(int _argc, char** _argv, std::chrono::seconds _timeout = std::chrono::seconds(0),
                                    bool _abort_on_failure = true, std::function<void()> _setup = std::function<void()>(),
                                    std::function<void()> _tearDown = std::function<void()>(), bool _default_logger_config = true) {
+#ifdef USE_DLT
+    dlt_set_resend_timeout_atexit(0);
+#endif
 
     // setup new directory
     // .. if the caller did not already
@@ -87,6 +96,11 @@
         if (setenv("VSOMEIP_CONFIGURATION", logger_config.c_str(), 0)) {
             return EXIT_FAILURE;
         }
+        // The logger is an immortal singleton that reads the global configuration exactly once, on creation.
+        // Creating it now allows removing the variable again, so that it cannot override the explicit
+        // configuration path or the default configuration of the applications under test.
+        VSOMEIP_DEBUG << "test_main: logger configured from " << logger_config.string();
+        unsetenv("VSOMEIP_CONFIGURATION");
     }
 
     // setup timeout

@@ -49,6 +49,10 @@ void virtual_server_endpoint_impl::set_connected(bool _connected) {
     (void)_connected;
 }
 
+async::hook virtual_server_endpoint_impl::stop_after_drain() {
+    return {};
+}
+
 bool virtual_server_endpoint_impl::send(const byte_t* _data, uint32_t _size) {
     (void)_data;
     (void)_size;
@@ -70,16 +74,6 @@ bool virtual_server_endpoint_impl::send_error(const std::shared_ptr<endpoint_def
 }
 
 void virtual_server_endpoint_impl::receive() { }
-
-void virtual_server_endpoint_impl::add_default_target(service_t _service, const std::string& _address, uint16_t _port) {
-    (void)_service;
-    (void)_address;
-    (void)_port;
-}
-
-void virtual_server_endpoint_impl::remove_default_target(service_t _service) {
-    (void)_service;
-}
 
 bool virtual_server_endpoint_impl::get_remote_address(boost::asio::ip::address& _address) const {
     (void)_address;

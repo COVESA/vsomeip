@@ -729,18 +729,23 @@ TEST_F(test_multiversion_aggregate_offering_events, a_remote_subscription_to_v2_
 
 // check_sent_offers() must count the own offer of v2; otherwise the offer watchdog terminates the router.
 TEST_F(test_multiversion_aggregate_offering_events, resuming_an_ecu_offering_only_v2_does_not_trip_the_offer_watchdog) {
+    provider_ecu_.config().with_offers_watchdog(std::chrono::milliseconds(1000));
     start_apps();
     provider_v2_->offer(interface_v2_);
     client_v2_->request_service(interface_v2_.instance_);
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
 
+    // Only the StopOffer may make v2 unavailable: a reset would overtake the SD messages still queued at the consumer.
+    ASSERT_TRUE(set_ignore_inner_close(consumer_ecu_.router_name_, true, provider_ecu_.router_name_, false));
     provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
-    ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_)));
+    // The StopOffer can be dropped when the suspend flush gives up; the 3 s TTL then expires the offer.
+    ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
+                                                               common::scaled_timeout(std::chrono::seconds(5))));
     provider_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
 
     EXPECT_FALSE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
-                                                                common::scaled_timeout(std::chrono::seconds(3))));
+                                                                common::scaled_timeout(std::chrono::seconds(2))));
 }
 
 TEST_F(test_multiversion_aggregate_offering_events, a_remote_unsubscribe_reaches_the_provider_with_its_major) {

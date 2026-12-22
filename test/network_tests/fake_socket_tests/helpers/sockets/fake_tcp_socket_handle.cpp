@@ -79,6 +79,11 @@ void fake_tcp_socket_handle::cancel() {
             boost::asio::post(io_, [handler = std::move(stashed_send_->handler_)] { handler(boost::asio::error::operation_aborted, 0); });
             stashed_send_ = std::nullopt;
         }
+        // the writes already reached the peer; holding their handlers past close keeps the endpoint alive
+        for (auto& completion : held_boardnet_completions_) {
+            boost::asio::post(io_, std::move(completion));
+        }
+        held_boardnet_completions_.clear();
         return remote;
     }();
     if (remote) {

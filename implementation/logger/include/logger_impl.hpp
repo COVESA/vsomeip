@@ -16,16 +16,11 @@
 
 #include <vsomeip/internal/logger.hpp>
 
-namespace vsomeip_v3 {
-
-class configuration;
-
-namespace logger {
+namespace vsomeip_v3::logger {
 
 class logger_impl {
 public:
     static logger_impl* get();
-    static void init(const configuration& _configuration);
 
     struct config {
         bool console_enabled;
@@ -46,7 +41,6 @@ public:
 
 private:
     explicit logger_impl(config _config);
-    static logger_impl* get_or_create(const configuration* _configuration);
 
     const config config_;
 
@@ -54,5 +48,4 @@ private:
     std::ofstream log_file_;
 };
 
-} // namespace logger
-} // namespace vsomeip_v3
+} // namespace vsomeip_v3::logger

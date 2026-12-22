@@ -1,6 +1,100 @@
 Changes
 =======
 
+v3.8.2
+
+- global
+  - Avoid memory leaks reported for registered DLT trace contexts
+  - Deduplicate definitions in internal.hpp
+  - Log datagram info in the recvfrom wrapper
+  - Route logging through a single logger entrypoint
+  - Remove the DISABLE_SECURITY build option
+  - Add selective subscription documentation and spec
+  - Isolate source address memory in the recvfrom wrapper
+  - Improve the trace connector header handling
+  - Improve configuration service lookup
+  - Replace NULL with nullptr across the codebase
+  - Clean up the examples (remove umask, minor logging)
+  - Handle recvfrom calls for TCP connections in the wrapper
+  - Rework thread nice values
+  - Fix invalid JSON in tests and docs and log duplicate keys
+  - Remove redundant break statements from vsomeip_ctrl
+  - Check configuration files
+  - Discard console logging in benchmarks
+
+- runtime
+  - Simplify io_context assignment to applications
+  - Keep sec_client and env alive for async subscription handlers
+
+- service discovery
+  - Respect the repetitions_max configuration
+  - Block offers during the SD initial phase
+  - Flatten nested configuration and SD maps into compound keys
+  - Stop running SD debounce timers while suspended
+  - Reorder the STR processing of the SD endpoint
+  - Migrate sd_acceptance handling into service discovery
+  - Skip the offers watchdog abort when nothing was sent or due
+  - Skip the subNACK restart when TCP is confirmed and report restarts
+  - Fix a crash in service discovery
+  - Allow multicast SD in the repetition phase to hold different entry types
+
+- routing
+  - Make remote service cleanup atomic
+  - Move pending offers and requests into the rms
+  - Send credentials and routing info within one critical section
+  - Flatten nested rmi service maps into versioned keys
+  - Flatten nested TP and routing maps into compound keys
+  - Improve logging and handling for malformed messages
+  - Remove the local_offering_table from the rmi
+  - Minor reorder of rmi on_message handling
+  - Fix thread contention in the rmi
+  - Reduce mutex usage in the rms
+  - Use different ports for different major versions
+  - Clean up the rmc port hack
+  - Drop the update_service_configuration implementation
+  - Avoid a race between clear_service_info and subscribe
+  - Drop the rmi event no-subscriber check
+  - Fix failure to find the local endpoint for registered clients
+  - Skip redundant STOP_OFFER for non-offered services
+  - Minor rmi cleanup
+  - Clean up on_stop_offer_service
+  - Drop pending offers of a dead challenger
+  - Lower a log level
+  - Report missing event registration
+  - Fix a log error when stop() aborts a pending registration
+  - Resolve pending offers on stop offer in the rms
+  - Allow configured major versions for events
+  - Ignore the stop offer of a non-provider in the rmi
+  - Move the routing endpoints handling
+  - Remove dead event code in the rmi
+
+- endpoints
+  - Flatten nested endpoint maps into compound keys
+  - Drop the pre-suspend target state on server endpoints
+  - Downgrade failed server lock logs
+  - Drop the unreachable cei::send_cbk path
+  - Drain queued messages before closing the client endpoint
+  - Clean up SD-only endpoint methods
+  - Avoid duplicate code in le::process
+  - Close UDP server sockets on stop/leave
+  - Add a log when flushing starts
+  - Close the asio socket and acceptor wrappers on destruction
+  - Use a dedicated unicast address buffer per async receive
+
+- tests
+  - Add new security_policy tests
+  - Hold UDP send completions in the fake socket while delayed
+  - Add tests for handling of pending offers and requests
+  - Fix a fake socket manager self-deadlock on link down
+  - Disable the expiration_interleaved_with_offers test
+  - Fix a sporadic failure of test_pending_offers_and_requests
+  - Await release processing in multiversion SD tests
+  - Avoid setting VSOMEIP_CONFIGURATION for tests
+  - Fix test build issues on aarch64
+  - Fix minor test compilation issues
+  - Remove the start_stop_start test manager
+  - Fix test_multiversion_aggregate_offering_events
+
 v3.8.1
 
 - global

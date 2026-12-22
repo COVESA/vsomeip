@@ -62,12 +62,6 @@ uint32_t endpoint_impl<Protocol>::find_magic_cookie(byte_t* _buffer, size_t _siz
 }
 
 template<typename Protocol>
-void endpoint_impl<Protocol>::add_default_target(service_t, const std::string&, uint16_t) { }
-
-template<typename Protocol>
-void endpoint_impl<Protocol>::remove_default_target(service_t) { }
-
-template<typename Protocol>
 instance_t endpoint_impl<Protocol>::get_instance(service_t _service, major_version_t _major) {
 
     instance_t its_instance = ANY_INSTANCE;

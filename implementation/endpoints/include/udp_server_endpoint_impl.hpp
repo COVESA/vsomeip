@@ -43,16 +43,13 @@ public:
     bool send_to(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size) override;
     bool send_error(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size) override;
     bool send_queued(const target_data_iterator_type _it) override;
-    void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
+    void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                            std::chrono::nanoseconds* _debouncing,
                                             std::chrono::nanoseconds* _maximum_retention) const override;
 
     void join(const std::string& _address);
     void leave(const std::string& _address);
     void set_multicast_option(const boost::asio::ip::address& _address, bool _is_join, boost::system::error_code& _error);
-
-    void add_default_target(service_t _service, const std::string& _address, uint16_t _port) override;
-    void remove_default_target(service_t _service) override;
-    bool get_default_target(service_t _service, endpoint_type& _target) const override;
 
     uint16_t get_local_port() const override;
     bool is_local() const override;
@@ -92,7 +89,7 @@ private:
     bool send_queued_unlocked(const target_data_iterator_type _it);
     void join_multicast_with_retry(const boost::asio::ip::address& _address);
     void set_multicast_option_unlocked(const boost::asio::ip::address& _address, bool _is_join, boost::system::error_code& _error);
-    void receive_unicast_unlocked(std::shared_ptr<message_buffer_t> _unicast_recv_buffer);
+    void receive_unicast_unlocked(std::shared_ptr<message_buffer_t> _unicast_recv_buffer, std::shared_ptr<endpoint_type> _unicast_sender);
     void receive_multicast_unlocked(std::shared_ptr<message_buffer_t> _multicast_recv_buffer,
                                     std::shared_ptr<endpoint_type> _multicast_sender);
     bool is_joined_unlocked(const boost::asio::ip::address& _address) const;
@@ -103,7 +100,8 @@ private:
     std::string get_address_port_local_unlocked(bool _is_multicast) const;
     bool tp_segmentation_enabled(service_instance_t _si, method_t _method) const override;
 
-    void on_unicast_received(const boost::system::error_code& _error, size_t _bytes, const message_buffer_t& _unicast_recv_buffer);
+    void on_unicast_received(const boost::system::error_code& _error, size_t _bytes, const message_buffer_t& _unicast_recv_buffer,
+                             const endpoint_type& _unicast_sender);
 
     void on_multicast_received(const boost::system::error_code& _error, size_t _bytes, const message_buffer_t& _multicast_recv_buffer,
                                const endpoint_type& _multicast_sender);
@@ -119,16 +117,12 @@ private:
     mutable std::mutex sync_;
 
     std::unique_ptr<udp_socket> unicast_socket_;
-    endpoint_type unicast_remote_;
-
     std::unique_ptr<udp_socket> multicast_socket_;
 
     std::atomic<unsigned> lifecycle_idx_; // for unicast handler (and otherwise for usei as a whole)
     std::atomic<unsigned> multicast_lifecycle_idx_; // for multicast handler
     std::map<boost::asio::ip::address, bool> joined_;
     std::map<boost::asio::ip::address, bool> join_status_;
-
-    std::map<service_t, endpoint_type> default_targets_;
 
     boost::asio::ip::address netmask_;
 
