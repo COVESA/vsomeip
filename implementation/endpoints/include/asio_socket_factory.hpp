@@ -13,6 +13,8 @@ class asio_socket_factory final : public abstract_socket_factory {
 public:
     ~asio_socket_factory() override = default;
 
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const& _name) override;
+
 #if defined(__linux__)
     std::shared_ptr<abstract_netlink_connector> create_netlink_connector(boost::asio::io_context& _io,
                                                                          const boost::asio::ip::address& _address,

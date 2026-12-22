@@ -39,12 +39,10 @@ public:
     bool send_to(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size);
     bool send_error(const std::shared_ptr<endpoint_definition> _target, const byte_t* _data, uint32_t _size);
     bool send_queued(const target_data_iterator_type _it);
-    void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
-                                            std::chrono::nanoseconds* _maximum_retention) const;
+    void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                            std::chrono::nanoseconds* _debouncing, std::chrono::nanoseconds* _maximum_retention) const;
 
     bool is_established_to(const std::shared_ptr<endpoint_definition>& _endpoint);
-
-    bool get_default_target(service_t, endpoint_type&) const;
 
     uint16_t get_local_port() const;
     bool is_reliable() const;

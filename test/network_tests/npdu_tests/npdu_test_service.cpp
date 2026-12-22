@@ -25,7 +25,7 @@ size_t get_service_number() {
         abort();
     }
 
-    return std::stoul(e, NULL, 10);
+    return std::stoul(e, nullptr, 10);
 }
 
 npdu_test_service::npdu_test_service(vsomeip::service_t _service_id, vsomeip::instance_t _instance_id,
@@ -169,8 +169,8 @@ TEST(someip_npdu_test, offer_service_and_check_debounce_times) {
         its_configuration->get_configured_timing_requests(
                 npdu_test::service_ids[get_service_number()], its_configuration->get_unicast_address().to_string(),
                 its_configuration->get_unreliable_port(npdu_test::service_ids[get_service_number()],
-                                                       npdu_test::instance_ids[get_service_number()]),
-                npdu_test::method_ids[get_service_number()][i], &debounce_times[i], &max_retention_times[i]);
+                                                       npdu_test::instance_ids[get_service_number()], vsomeip::DEFAULT_MAJOR),
+                vsomeip::DEFAULT_MAJOR, npdu_test::method_ids[get_service_number()][i], &debounce_times[i], &max_retention_times[i]);
         if (debounce == std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_DEBOUNCING_NANO)
             && retention == std::chrono::nanoseconds(VSOMEIP_DEFAULT_NPDU_MAXIMUM_RETENTION_NANO)) {
             // no timings specified - checks in check_times() should never

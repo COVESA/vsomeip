@@ -12,6 +12,7 @@
 #include "types.hpp"
 
 #include <memory>
+#include <set>
 
 namespace vsomeip_v3 {
 
@@ -19,7 +20,6 @@ class policy_manager_impl;
 class security;
 
 struct debounce_filter_impl_t;
-class endpoint_manager_impl;
 class local_endpoint;
 
 class routing_manager_stub_host {
@@ -67,11 +67,8 @@ public:
     virtual void on_notification(client_t _client, service_t _service, instance_t _instance, major_version_t _major, const byte_t* _data,
                                  length_t _size, bool _notify_one = false) = 0;
 
-    virtual void on_stop_offer_service(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                       minor_version_t _minor) = 0;
-
     virtual void on_stop_offer_service_unlocked(client_t _client, service_t _service, instance_t _instance, major_version_t _major,
-                                                minor_version_t _minor, bool _call_stub) = 0;
+                                                minor_version_t _minor) = 0;
 
     /// @brief Remove local client
     ///
@@ -80,13 +77,8 @@ public:
 
     virtual boost::asio::io_context& get_io() = 0;
 
-    virtual void on_pong(client_t _client) = 0;
-
-    virtual std::shared_ptr<endpoint_manager_impl> get_endpoint_manager() const = 0;
-
-    virtual void on_resend_provided_events_response(pending_remote_offer_id_t _id) = 0;
-
-    virtual std::set<client_t> find_local_clients(service_t _service, instance_t _instance, major_version_t _major) = 0;
+    /// @brief Registers the handler that cleans up _client once its routing endpoint is gone.
+    virtual void cleanup_client(client_t _client) = 0;
 
     virtual bool is_subscribe_to_any_event_allowed(const vsomeip_sec_client_t* _sec_client, client_t _client, service_t _service,
                                                    instance_t _instance, major_version_t _major, eventgroup_t _eventgroup) = 0;
@@ -94,16 +86,11 @@ public:
     /// @brief Has _client requested the concrete instance [_service._instance]?
     ///
     /// Concrete-only lookup in the host's requested_services_ (no ANY_SERVICE / ANY_INSTANCE widening).
-    virtual bool has_client_requested(client_t _client, service_t _service, instance_t _instance) = 0;
+    virtual bool has_client_requested(client_t _client, service_t _service, instance_t _instance) const = 0;
 
     /// @brief Collect all clients requesting [_service._instance], unioned with the
     /// [_service.ANY_INSTANCE] wildcard, filtered by _major (ANY_MAJOR = every major).
     virtual std::set<client_t> collect_requesters(service_t _service, instance_t _instance, major_version_t _major) = 0;
-
-    virtual bool handle_service_rerequest(client_t _client, service_t _service, instance_t _instance, major_version_t _major) = 0;
-
-    virtual void remove_pending_requests(pending_request_removal_type_e _removal_type, client_t _client, service_t _service = ANY_SERVICE,
-                                         instance_t _instance = ANY_INSTANCE) = 0;
 
     virtual std::shared_ptr<policy_manager_impl> get_policy_manager() const = 0;
     virtual std::shared_ptr<security> get_security() const = 0;

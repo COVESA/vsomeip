@@ -52,7 +52,7 @@ std::string unique_config_file_name(std::string const& name) {
 } // namespace
 
 ecu_setup::ecu_setup(std::string name, ecu_config cfg, socket_manager& sm) :
-    router_name_{derive_router_name(cfg)}, config_{std::move(cfg)}, name_{std::move(name)}, sm_{sm}, offered_tcp_(false) { }
+    router_name_{derive_router_name(cfg)}, config_{std::move(cfg)}, name_{std::move(name)}, sm_{sm} { }
 
 ecu_setup::~ecu_setup() {
     for (auto const& var : set_env_vars_) {
@@ -175,12 +175,7 @@ void ecu_setup::prepare() {
 
 app* ecu_setup::start_one(std::string const& name) {
     auto app_ptr = std::make_unique<app>(name);
-    sm_.add(name);
     if (!app_ptr->start()) {
-        return nullptr;
-    }
-    if (!sm_.await_assignment(name)) {
-        LOCAL_LOG << name << " could not be assigned to an io_context";
         return nullptr;
     }
     LOCAL_LOG << name << " is started";
@@ -189,7 +184,6 @@ app* ecu_setup::start_one(std::string const& name) {
     if (name == router_name_) {
         router_ = apps_[router_name_];
     }
-    setup_offer_hook(apps_[name]);
     return apps_[name];
 }
 
@@ -223,34 +217,6 @@ void ecu_setup::start_apps() {
             start_one(app_cfg.name_);
         }
     }
-}
-
-bool ecu_setup::is_tcp_service(service_instance const& si) const {
-    return std::any_of(config_.services_.begin(), config_.services_.end(),
-                       [&si](service_config const& svc) { return svc.si_ == si && svc.reliable_port_.has_value(); });
-}
-
-void ecu_setup::setup_offer_hook(app* a) {
-    if (router_name_.empty()) {
-        return;
-    }
-    a->set_offer_service_hook([this](std::function<void()> do_offer, service_instance si) {
-        if (!offered_tcp_ && netlink_state_ != fake_netlink_connector::state_e::DOWN) {
-            sm_.add(router_name_ + "_auxiliary_context_");
-        }
-        do_offer();
-        if (netlink_state_ == fake_netlink_connector::state_e::DOWN) {
-            expect_auxiliary_context_ = !offered_tcp_;
-            return;
-        }
-        if (!offered_tcp_ && is_tcp_service(si)) {
-            if (!sm_.await_assignment(router_name_ + "_auxiliary_context_")) {
-                TEST_LOG << router_name_ << " could not be assigned to an auxiliary_context";
-                return;
-            }
-            offered_tcp_ = true;
-        }
-    });
 }
 
 void ecu_setup::stop_apps() {
@@ -294,29 +260,13 @@ boost::asio::ip::address ecu_setup::address() const {
     return config_.unicast_ip_;
 }
 
-bool ecu_setup::set_routing(fake_netlink_connector::state_e _state) {
-    netlink_state_ = _state;
+void ecu_setup::set_routing(fake_netlink_connector::state_e _state) {
     auto allow_comm = _state == fake_netlink_connector::state_e::UP;
-
-    if (!offered_tcp_ && expect_auxiliary_context_ && allow_comm) {
-        sm_.add(router_name_ + "_auxiliary_context_");
-    }
 
     sm_.set_block_udp_messages(config_.unicast_ip_, !allow_comm);
     sm_.set_ignore_ip(config_.unicast_ip_, !allow_comm);
     sm_.allow_ip_address_to_external(config_.unicast_ip_, allow_comm);
     sm_.set_netlink_connector_state(router_name_, _state);
-
-    if (!offered_tcp_ && expect_auxiliary_context_ && allow_comm) {
-        if (!sm_.await_assignment(router_name_ + "_auxiliary_context_")) {
-            LOCAL_LOG << router_name_ << " could not be assigned to an auxiliary_context";
-            return false;
-        }
-        LOCAL_LOG << router_name_ << " is assigned to an auxiliary_context";
-        offered_tcp_ = true;
-        expect_auxiliary_context_ = false;
-    }
-    return true;
 }
 
 } // namespace vsomeip_v3::testing

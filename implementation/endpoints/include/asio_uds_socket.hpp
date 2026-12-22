@@ -17,6 +17,14 @@ namespace vsomeip_v3 {
 class asio_uds_socket final : public uds_socket {
 public:
     explicit asio_uds_socket(boost::asio::io_context& _io) : socket_(std::make_shared<boost::asio::local::stream_protocol::socket>(_io)) { }
+    ~asio_uds_socket() override {
+        boost::system::error_code its_error;
+        socket_->close(its_error);
+    }
+    asio_uds_socket(asio_uds_socket const&) = delete;
+    asio_uds_socket& operator=(asio_uds_socket const&) = delete;
+    asio_uds_socket(asio_uds_socket&&) = delete;
+    asio_uds_socket& operator=(asio_uds_socket&&) = delete;
 
 private:
     [[nodiscard]] bool is_open() const override { return socket_->is_open(); }

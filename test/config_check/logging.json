@@ -1,0 +1,9 @@
+{
+    "logging" :
+    {
+        "level" : "verbose",
+        "console" : "true",
+        "file" : { "enable" : "false" },
+        "dlt" : "false"
+    }
+}

@@ -80,24 +80,8 @@ public:
 
     /**
      * Forwards the request to the vsomeip::application::offer_service()
-     * If an offer_service_hook is set, the hook wraps the call.
-     * NOTE: offer_service no longer thread-safe when offer_service_hook_ is set
-     * (e.g. via ecu_setup with TCP services). Must be called from the test thread only;
-     * the hook may be hidden inside a fixture.
      */
     void offer(service_instance _si);
-
-    /**
-     * Hook type that wraps offer_service calls. The first argument is the
-     * function that performs the actual offer; the second is the service being offered.
-     **/
-    using offer_service_hook_t = std::function<void(std::function<void()>, service_instance)>;
-
-    /**
-     * Set a hook that wraps every offer_service call. Used by ecu_setup to
-     * handle the auxiliary io_context registration transparently.
-     **/
-    void set_offer_service_hook(offer_service_hook_t hook);
 
     /**
      * Forwards the request to the vsomeip::application::offer()
@@ -334,6 +318,11 @@ public:
     void register_sd_acceptance_handler(sd_acceptance_handler_t const& _handler);
 
     /**
+     * Clears all records. They outlive app::stop(), so clear them before restarting the application.
+     **/
+    void clear_records();
+
+    /**
      * After app::start() has been called this helper can be used to await the registration
      * of the application
      **/
@@ -377,6 +366,5 @@ private:
     bool is_initialized_{false};
     std::shared_ptr<vsomeip::application> app_;
     std::thread runner_;
-    offer_service_hook_t offer_service_hook_;
 };
 }

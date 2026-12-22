@@ -11,6 +11,8 @@
 
 #include "logger_ext.hpp"
 
+#include <boost/algorithm/string/join.hpp>
+
 #if defined(__linux__)
 #include <dlfcn.h>
 #include <sys/syscall.h>
@@ -62,17 +64,6 @@ void routing_application::set_routing_state(routing_state_internal_e _routing_st
     routing_->set_routing_state(_routing_state);
 }
 
-bool routing_application::update_service_configuration(service_t _service, instance_t _instance, uint16_t _port, bool _reliable,
-                                                       bool _magic_cookies_enabled, bool _offer) const {
-    bool ret{false};
-    if (_offer) {
-        ret = routing_->offer_service_remotely(_service, _instance, _port, _reliable, _magic_cookies_enabled);
-    } else {
-        ret = routing_->stop_offer_service_remotely(_service, _instance, _port, _reliable, _magic_cookies_enabled);
-    }
-    return ret;
-}
-#ifndef VSOMEIP_DISABLE_SECURITY
 void routing_application::update_security_policy_configuration(uint32_t _uid, uint32_t _gid, ::std::shared_ptr<policy> _policy,
                                                                std::shared_ptr<payload> _payload,
                                                                const security_update_handler_t& _handler) const {
@@ -83,7 +74,6 @@ void routing_application::remove_security_policy_configuration(uint32_t _uid, ui
                                                                const security_update_handler_t& _handler) const {
     routing_->remove_security_policy_configuration(_uid, _gid, _handler);
 }
-#endif // VSOMEIP_DISABLE_SECURITY
 
 void routing_application::register_message_acceptance_handler(const message_acceptance_handler_t& _handler) const {
     routing_->register_message_acceptance_handler(_handler);
@@ -105,12 +95,12 @@ void routing_application::set_sd_acceptance_required(const remote_info_t& _remot
 
     if (_remote.first_ == std::numeric_limits<uint16_t>::max() && _remote.last_ == 0) {
         // special case to (de)activate rules per IP
-        configuration_->set_sd_acceptance_rules_active(its_address, _enable);
+        routing_->set_sd_acceptance_rules_active(its_address, _enable);
         return;
     }
 
     port_range_t its_range{_remote.first_, _remote.last_};
-    configuration_->set_sd_acceptance_rule(its_address, its_range, port_type_e::PT_UNKNOWN, _path, _remote.is_reliable_, _enable, true);
+    routing_->set_sd_acceptance_rule(its_address, _path, _remote.is_reliable_, _enable);
 
     if (_enable) {
         routing_->sd_acceptance_enabled(its_address, its_range, _remote.is_reliable_);
@@ -123,26 +113,70 @@ void routing_application::set_sd_acceptance_required(const remote_info_t& _remot
                                : static_cast<boost::asio::ip::address>(boost::asio::ip::address_v6(_remote.ip_.address_.v6_)));
 
     if (_remote.first_ == std::numeric_limits<uint16_t>::max() && _remote.last_ == std::numeric_limits<uint16_t>::max()) {
-        auto rules = configuration_->get_sd_acceptance_rules();
+        auto rules = routing_->get_sd_acceptance_rules();
         auto it = rules.find(its_address);
         if (it != rules.end()) {
-            const auto& transport_map = it->second.second;
-
             // Invoke sd_acceptance_enabled for every semi-secure and secure port range.
-            for (const auto& [is_tcp, port_ranges] : transport_map) {
-                if (is_tcp != _remote.is_reliable_) {
-                    continue;
+            if (const auto& its_transport = it->second.ports(_remote.is_reliable_)) {
+                for (const auto& interval : its_transport->optional_) {
+                    routing_->sd_acceptance_enabled(its_address, port_range_t{boost::icl::first(interval), boost::icl::last(interval)},
+                                                    _remote.is_reliable_);
                 }
-                const auto& [semi_secure, secure] = port_ranges;
-                for (const auto& interval : semi_secure) {
-                    routing_->sd_acceptance_enabled(its_address, port_range_t{interval.lower(), interval.upper()}, is_tcp);
-                }
-                for (const auto& interval : secure) {
-                    routing_->sd_acceptance_enabled(its_address, port_range_t{interval.lower(), interval.upper()}, is_tcp);
+                for (const auto& interval : its_transport->secure_) {
+                    routing_->sd_acceptance_enabled(its_address, port_range_t{boost::icl::first(interval), boost::icl::last(interval)},
+                                                    _remote.is_reliable_);
                 }
             }
         }
     }
+}
+
+application::sd_acceptance_map_type_t routing_application::get_sd_acceptance_required() const {
+
+    application::sd_acceptance_map_type_t its_ret;
+
+    for (const auto& [address, its_rule] : routing_->get_sd_acceptance_rules()) {
+        remote_info_t its_remote_info;
+        its_remote_info.ip_.is_v4_ = address.is_v4();
+        if (its_remote_info.ip_.is_v4_) {
+            its_remote_info.ip_.address_.v4_ = address.to_v4().to_bytes();
+        } else {
+            its_remote_info.ip_.address_.v6_ = address.to_v6().to_bytes();
+        }
+        for (const bool is_reliable : {false, true}) {
+            const auto& its_transport = its_rule.ports(is_reliable);
+            if (!its_transport) {
+                continue;
+            }
+            its_remote_info.is_reliable_ = is_reliable;
+            for (const auto& port_range : its_transport->optional_) {
+                if (boost::icl::first(port_range) == boost::icl::last(port_range)) {
+                    its_remote_info.first_ = boost::icl::first(port_range);
+                    its_remote_info.last_ = boost::icl::first(port_range);
+                    its_remote_info.is_range_ = false;
+                } else {
+                    its_remote_info.first_ = boost::icl::first(port_range);
+                    its_remote_info.last_ = boost::icl::last(port_range);
+                    its_remote_info.is_range_ = true;
+                }
+                its_ret[its_remote_info] = boost::algorithm::join(its_rule.paths_, ",");
+            }
+            for (const auto& port_range : its_transport->secure_) {
+                if (boost::icl::first(port_range) == boost::icl::last(port_range)) {
+                    its_remote_info.first_ = boost::icl::first(port_range);
+                    its_remote_info.last_ = boost::icl::first(port_range);
+                    its_remote_info.is_range_ = false;
+                } else {
+                    its_remote_info.first_ = boost::icl::first(port_range);
+                    its_remote_info.last_ = boost::icl::last(port_range);
+                    its_remote_info.is_range_ = true;
+                }
+                its_ret[its_remote_info] = boost::algorithm::join(its_rule.paths_, ",");
+            }
+        }
+    }
+
+    return its_ret;
 }
 
 void routing_application::register_routing_ready_handler(const routing_ready_handler_t& _handler) const {

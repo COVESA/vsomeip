@@ -8,20 +8,16 @@
 #include <vsomeip/runtime.hpp>
 
 #include "../include/logger_impl.hpp"
-#include "../../configuration/include/configuration.hpp"
 #include "../../configuration/include/configuration_impl.hpp"
 
 namespace vsomeip_v3::logger {
 
 namespace {
 
-logger_impl::config to_config(const configuration& _configuration) {
-    return {_configuration.has_console_log(), _configuration.has_dlt_log(), _configuration.has_file_log(), _configuration.get_loglevel(),
-            _configuration.get_logfile()};
-}
-
 logger_impl::config load_configuration() {
-    return to_config(*cfg::configuration_impl::get_logger_configuration());
+    const auto its_configuration = cfg::configuration_impl::get_logger_configuration();
+    return {its_configuration->has_console_log(), its_configuration->has_dlt_log(), its_configuration->has_file_log(),
+            its_configuration->get_loglevel(), its_configuration->get_logfile()};
 }
 
 #ifdef USE_DLT
@@ -117,18 +113,9 @@ void logger_impl::log_to_dlt(level_e _level, std::string_view _msg) {
 #endif
 
 logger_impl* logger_impl::get() {
-    return get_or_create(nullptr);
-}
-
-void logger_impl::init(const configuration& _configuration) {
-    static_cast<void>(get_or_create(&_configuration));
-}
-
-logger_impl* logger_impl::get_or_create(const configuration* _configuration) {
     // Immortal singleton, so detached threads may keep logging after main() with no shutdown races.
-    static auto* const instance = new logger_impl(
-            _configuration != nullptr ? to_config(*_configuration)
-                                      : load_configuration()); // NOSONAR: False positive S6018, also 'new' and "leak" is intentional
+    static auto* const instance =
+            new logger_impl(load_configuration()); // NOSONAR: False positive S6018, also 'new' and "leak" is intentional
     return instance;
 }
 

@@ -28,12 +28,14 @@ void utility::read_data(const std::set<std::string>& _input, std::vector<vsomeip
             boost::filesystem::path its_path(i);
             for (auto j = boost::filesystem::directory_iterator(its_path); j != boost::filesystem::directory_iterator(); j++) {
                 std::string name = j->path().string() + "/vsomeip_security.json";
-                if (vsomeip_v3::utility::is_file(name))
+                if (vsomeip_v3::utility::is_file(name)) {
                     its_names[name] = true;
+                }
             }
 
-            for (const auto& n : its_names)
+            for (const auto& n : its_names) {
                 load_policy_data(n.first, _elements, _failed);
+            }
         }
     }
 }
@@ -130,7 +132,7 @@ void utility::get_policy_uids(vsomeip_v3::configuration_element& _policy_element
             }
         }
         for (const std::string& uid_string : user_ids) {
-            _out_uids.push_back((vsomeip_v3::uid_t)std::strtoul(uid_string.c_str(), NULL, 0));
+            _out_uids.push_back((vsomeip_v3::uid_t)std::strtoul(uid_string.c_str(), nullptr, 0));
         }
     } catch (...) {
         std::cerr << "Caught exception while reading user ids in policy element \"" << _policy_element.name_ << "\"!" << std::endl;
@@ -164,7 +166,7 @@ void utility::get_policy_services(vsomeip_v3::configuration_element& _policy_ele
             }
         }
         for (const std::string& service_str : services) {
-            _out_services.push_back((vsomeip_v3::service_t)std::strtoul(service_str.c_str(), NULL, 0));
+            _out_services.push_back((vsomeip_v3::service_t)std::strtoul(service_str.c_str(), nullptr, 0));
         }
     } catch (...) {
         std::cerr << "Caught exception while reading services in policy element \"" << _policy_element.name_ << "\"!" << std::endl;

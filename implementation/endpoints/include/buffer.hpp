@@ -9,6 +9,7 @@
 #include <chrono>
 #include <memory>
 #include <set>
+#include <tuple>
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -30,7 +31,7 @@ typedef std::shared_ptr<message_buffer_t> message_buffer_ptr_t;
 struct train {
     train() :
         buffer_(std::make_shared<message_buffer_t>()), minimal_debounce_time_(DEFAULT_NANOSECONDS_MAX),
-        minimal_max_retention_time_(DEFAULT_NANOSECONDS_MAX), departure_(std::chrono::steady_clock::now() + std::chrono::hours(6)) {};
+        minimal_max_retention_time_(DEFAULT_NANOSECONDS_MAX), departure_(std::chrono::steady_clock::now() + std::chrono::hours(6)){};
 
     void reset() {
         buffer_ = std::make_shared<message_buffer_t>();
@@ -41,7 +42,7 @@ struct train {
     }
 
     message_buffer_ptr_t buffer_;
-    std::set<std::pair<service_t, method_t>> passengers_;
+    std::set<std::tuple<service_t, method_t, major_version_t>> passengers_;
 
     std::chrono::nanoseconds minimal_debounce_time_;
     std::chrono::nanoseconds minimal_max_retention_time_;

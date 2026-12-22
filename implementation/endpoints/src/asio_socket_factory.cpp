@@ -17,6 +17,10 @@
 
 namespace vsomeip_v3 {
 
+std::unique_ptr<boost::asio::io_context> asio_socket_factory::create_io_context(std::string const& /*_name*/) {
+    return std::make_unique<boost::asio::io_context>();
+}
+
 #if defined(__linux__)
 std::shared_ptr<abstract_netlink_connector>
 asio_socket_factory::create_netlink_connector(boost::asio::io_context& _io, const boost::asio::ip::address& _address,

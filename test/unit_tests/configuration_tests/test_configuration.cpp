@@ -462,6 +462,45 @@ TEST_F(test_configuration_impl, application_ids_are_kept_without_diagnosis) {
     EXPECT_EQ(its_config->get_id("guest"), 0x9C19);
 }
 
+// Keys must be unique within a JSON object: of a duplicate key, only the first value is used.
+TEST_F(test_configuration_impl, duplicate_keys_use_first_value) {
+    scratch_config_dir dir;
+    dir.write("vsomeip_std.json", R"({
+        "routing": { "host": { "name": "routingmanager" } },
+        "applications": [ {
+            "name": "routingmanager",
+            "plugins": [ { "application_plugin": "first-plugin", "application_plugin": "second-plugin" } ]
+        } ]
+    })");
+
+    auto config = load(dir, "routingmanager");
+
+    const auto libraries = config->get_plugins("routingmanager")[vsomeip_v3::plugin_type_e::APPLICATION_PLUGIN];
+    ASSERT_EQ(libraries.size(), 1u);
+    EXPECT_NE(libraries.begin()->find("first-plugin"), std::string::npos);
+}
+
+// check_file() accepts what load() parses without problems: valid JSON without duplicate keys.
+TEST_F(test_configuration_impl, check_file_accepts_valid_files) {
+    scratch_config_dir dir;
+    dir.write("vsomeip_std.json", R"({
+        "unicast": "10.10.10.10",
+        "applications": [ { "name": "first", "id": "0x1111" }, { "name": "second", "id": "0x1112" } ]
+    })");
+
+    EXPECT_TRUE(configuration_impl::check_file(dir.path() + "/vsomeip_std.json"));
+}
+
+TEST_F(test_configuration_impl, check_file_rejects_invalid_files) {
+    scratch_config_dir dir;
+    dir.write("trailing_comma.json", R"({ "applications": [ { "name": "first", "id": "0x1111" }, ] })");
+    dir.write("duplicate_keys.json", R"({ "applications": [ { "name": "first", "id": "0x1111", "id": "0x1112" } ] })");
+
+    EXPECT_FALSE(configuration_impl::check_file(dir.path() + "/trailing_comma.json"));
+    EXPECT_FALSE(configuration_impl::check_file(dir.path() + "/duplicate_keys.json"));
+    EXPECT_FALSE(configuration_impl::check_file(dir.path() + "/missing.json"));
+}
+
 // The shared configuration is loaded once per process, but if a plain
 // application primes it first (mandatory only) and the routing manager takes
 // over the same object later, load_optional() reads the optional files then -
@@ -550,7 +589,7 @@ TEST_F(test_configuration_impl, concurrent_reads_during_load_optional_see_stable
     EXPECT_EQ(its_mismatches.load(), 0u);
     // The readers did race against real work, not against an already-done parse.
     EXPECT_EQ(its_config->get_unicast_address(), boost::asio::ip::make_address("10.10.10.10"));
-    EXPECT_EQ(its_config->get_unreliable_port(0x1234, 0x0001), 30509);
+    EXPECT_EQ(its_config->get_unreliable_port(0x1234, 0x0001, vsomeip_v3::DEFAULT_MAJOR), 30509);
 }
 
 // Same window as above, on the security path: load_optional() appends the

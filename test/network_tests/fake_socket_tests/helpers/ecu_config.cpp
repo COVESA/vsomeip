@@ -5,6 +5,7 @@
 
 #include "ecu_config.hpp"
 
+#include <algorithm>
 #include <map>
 #include <sstream>
 
@@ -87,9 +88,48 @@ ecu_config& ecu_config::with_eventgroup_multicast(service_instance _si, vsomeip:
     return *this;
 }
 
+ecu_config& ecu_config::with_major_version(service_instance _si) {
+    for (auto& svc : services_) {
+        if (svc.si_.service_ == _si.service_ && svc.si_.instance_ == _si.instance_ && svc.si_.major_ == _si.major_) {
+            svc.has_major_ = true;
+        }
+    }
+    return *this;
+}
+
+ecu_config& ecu_config::with_debounce(service_instance _si, vsomeip::event_t _event, std::chrono::milliseconds _interval, bool _has_major) {
+    debounces_.push_back({_si, _has_major, _event, _interval});
+    return *this;
+}
+
+ecu_config& ecu_config::with_application_debounce(std::string const& _app, service_instance _si, vsomeip::event_t _event,
+                                                  std::chrono::milliseconds _interval, bool _has_major) {
+    auto its_app = std::find_if(apps_.begin(), apps_.end(), [&_app](application_config const& _known) { return _known.name_ == _app; });
+    if (its_app == apps_.end()) {
+        its_app = apps_.insert(apps_.end(), application_config{_app, std::nullopt});
+    }
+    its_app->debounces_.push_back({_si, _has_major, _event, _interval});
+    return *this;
+}
+
 ecu_config& ecu_config::with_initial_delay(uint32_t min, uint32_t max) {
     service_discovery_.initial_delay_min_ = min;
     service_discovery_.initial_delay_max_ = max;
+    return *this;
+}
+
+ecu_config& ecu_config::with_debounce_time(std::chrono::milliseconds _time) {
+    service_discovery_.debounce_time_ = _time;
+    return *this;
+}
+
+ecu_config& ecu_config::with_offers_watchdog(std::chrono::milliseconds _time) {
+    service_discovery_.offers_watchdog_ = _time;
+    return *this;
+}
+
+ecu_config& ecu_config::with_initial_state_suspended() {
+    service_discovery_.initial_state_suspended_ = true;
     return *this;
 }
 
@@ -129,6 +169,10 @@ void to_json(std::ostringstream& o, const application_config& app) {
     if (app.threads_) {
         o << R"(, "threads" : ")" << *app.threads_ << "\"";
     }
+    if (!app.debounces_.empty()) {
+        o << R"(, "debounce" : )";
+        write_array(o, app.debounces_);
+    }
     o << " }";
 }
 
@@ -137,6 +181,15 @@ void to_json(std::ostringstream& o, const event_config& event) {
     o << R"(, "is_field" : ")" << (event.is_field_ ? "true" : "false") << "\"";
     o << R"(, "is_reliable" : ")" << (event.is_reliable_ ? "true" : "false") << "\"";
     o << " }";
+}
+
+void to_json(std::ostringstream& o, const debounce_config& debounce) {
+    o << R"({ "service" : ")" << to_hex(debounce.si_.service_) << R"(", "instance" : ")" << to_hex(debounce.si_.instance_) << "\"";
+    if (debounce.has_major_) {
+        o << R"(, "major" : ")" << static_cast<int>(debounce.si_.major_) << "\"";
+    }
+    o << R"(, "events" : [ { "event" : ")" << to_hex(debounce.event_id_) << R"(", "interval" : ")" << debounce.interval_.count()
+      << R"(" } ] })";
 }
 
 void to_json(std::ostringstream& o, vsomeip::event_t event_id) {
@@ -187,6 +240,9 @@ void to_json(std::ostringstream& o, const security_credentials& credentials) {
 void to_json(std::ostringstream& o, const service_config& svc) {
     o << R"({ "service" : ")" << to_hex(svc.si_.service_) << "\",";
     o << R"( "instance" : ")" << to_hex(svc.si_.instance_) << "\"";
+    if (svc.has_major_) {
+        o << R"(, "major" : ")" << static_cast<int>(svc.si_.major_) << "\"";
+    }
     if (svc.unreliable_port_) {
         o << R"(, "unreliable" : ")" << *svc.unreliable_port_ << "\"";
     }
@@ -309,6 +365,15 @@ void write_service_discovery(std::ostringstream& o, bool enabled, const service_
         if (sd.cyclic_offer_delay_) {
             o << R"(, "cyclic_offer_delay" : ")" << sd.cyclic_offer_delay_->count() << "\"";
         }
+        if (sd.debounce_time_) {
+            o << R"(, "debounce_time" : ")" << sd.debounce_time_->count() << "\"";
+        }
+        if (sd.offers_watchdog_) {
+            o << R"(, "offers_watchdog" : ")" << sd.offers_watchdog_->count() << "\"";
+        }
+        if (sd.initial_state_suspended_) {
+            o << R"(, "initial_state" : "suspended")";
+        }
         o << R"(, "ttl" : ")" << sd.ttl_ << "\"";
     }
     o << R"( })";
@@ -357,6 +422,12 @@ std::string to_json_string(const ecu_config& cfg) {
     if (!cfg.secure_services_.empty()) {
         o << R"( "secure-services" : )";
         write_array(o, cfg.secure_services_);
+        o << ",";
+    }
+
+    if (!cfg.debounces_.empty()) {
+        o << R"( "debounce" : )";
+        write_array(o, cfg.debounces_);
         o << ",";
     }
 

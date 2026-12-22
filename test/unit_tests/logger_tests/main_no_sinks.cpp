@@ -55,5 +55,5 @@ int main(int argc, char** argv) {
 #endif
     };
 
-    return test_main(argc, argv, std::chrono::seconds(0), true, setup, teardown);
+    return test_main(argc, argv, std::chrono::seconds(0), true, setup, teardown, /*_default_logger_config=*/false);
 }

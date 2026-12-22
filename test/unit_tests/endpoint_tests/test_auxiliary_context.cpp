@@ -14,7 +14,7 @@ using namespace vsomeip_v3;
 TEST(test_auxiliary_context, start_and_stop) {
     /// basic sanity check
 
-    auxiliary_context context(0);
+    auxiliary_context context(std::make_unique<boost::asio::io_context>(), 0);
     EXPECT_NO_THROW(context.start());
     EXPECT_NO_THROW(context.stop());
 }
@@ -22,7 +22,7 @@ TEST(test_auxiliary_context, start_and_stop) {
 TEST(test_auxiliary_context, use_context) {
     /// whether we can use the underlying context while it's running
 
-    auxiliary_context context(0);
+    auxiliary_context context(std::make_unique<boost::asio::io_context>(), 0);
     EXPECT_NO_THROW(context.start());
 
     std::promise<void> event_promise;
@@ -37,7 +37,7 @@ TEST(test_auxiliary_context, use_context) {
 TEST(test_auxiliary_context, use_context_after_restart) {
     /// whether we can use the underlying context after a restart
 
-    auxiliary_context context(0);
+    auxiliary_context context(std::make_unique<boost::asio::io_context>(), 0);
     EXPECT_NO_THROW(context.start());
     EXPECT_NO_THROW(context.stop());
     EXPECT_NO_THROW(context.start());

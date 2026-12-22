@@ -8,13 +8,12 @@ project("unit_tests_logger_tests" LANGUAGES CXX)
 # ----------------------------------------------------------------------------
 # Executables and libraries to link
 # ----------------------------------------------------------------------------
-# The logger configuration is process-wide and immutable, so the sinks-enabled,
-# no-sink and application-first handoff scenarios each need their own executable.
+# The logger configuration is process-wide and immutable, so the sinks-enabled
+# and no-sink scenarios each need their own executable.
 add_executable(unit_tests_logger_tests main.cpp ut_logger.cpp)
 add_executable(unit_tests_logger_no_sink_tests main_no_sinks.cpp ut_logger_no_sinks.cpp)
-add_executable(unit_tests_logger_configuration_handoff_tests main_configuration_handoff.cpp ut_logger_configuration_handoff.cpp)
 
-foreach(target unit_tests_logger_tests unit_tests_logger_no_sink_tests unit_tests_logger_configuration_handoff_tests)
+foreach(target unit_tests_logger_tests unit_tests_logger_no_sink_tests)
     target_link_libraries(
         ${target}
         vsomeip3-test

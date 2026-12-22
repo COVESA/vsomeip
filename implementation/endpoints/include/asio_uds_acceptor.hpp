@@ -19,6 +19,14 @@ class asio_uds_acceptor final : public uds_acceptor {
 public:
     explicit asio_uds_acceptor(boost::asio::io_context& _io) :
         acceptor_(std::make_shared<boost::asio::local::stream_protocol::acceptor>(_io)) { }
+    ~asio_uds_acceptor() override {
+        boost::system::error_code its_error;
+        acceptor_->close(its_error);
+    }
+    asio_uds_acceptor(asio_uds_acceptor const&) = delete;
+    asio_uds_acceptor& operator=(asio_uds_acceptor const&) = delete;
+    asio_uds_acceptor(asio_uds_acceptor&&) = delete;
+    asio_uds_acceptor& operator=(asio_uds_acceptor&&) = delete;
 
 private:
     [[nodiscard]] bool is_open() const override { return acceptor_->is_open(); }

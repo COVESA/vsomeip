@@ -18,6 +18,8 @@
 #include <optional>
 #include <ostream>
 #include <set>
+#include <utility>
+#include <vector>
 
 namespace vsomeip_v3::testing {
 struct someip_message {
@@ -99,6 +101,10 @@ std::vector<unsigned char> construct_subscription(event_ids const& _subscription
 std::vector<unsigned char> construct_subscription(std::vector<event_ids> const& _subscriptions, boost::asio::ip::address _address,
                                                   uint16_t _port, subscription_options const& _options = {});
 std::vector<unsigned char> construct_offer(event_ids const& _offer, boost::asio::ip::address _address, uint16_t _port);
+
+/// Builds a single SD message answering one subscription per element, in order: a SubscribeEventgroupAck
+/// if the second member is true, a SubscribeEventgroupNack (TTL 0) otherwise.
+std::vector<unsigned char> construct_subscription_answers(std::vector<std::pair<event_ids, bool>> const& _answers);
 
 std::ostream& operator<<(std::ostream& _out, someip_message const& _m);
 

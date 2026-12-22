@@ -6,6 +6,11 @@
 #include <benchmark/benchmark.h>
 
 #include <common/utility.hpp>
+
+#if __GNUC__ > 11
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
+
 namespace {
 std::string configuration_file{"/vsomeip/0_0/vsomeip_security.json"};
 

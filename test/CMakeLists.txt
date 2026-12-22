@@ -106,8 +106,7 @@ SET(TEST_SECURITY "ON" CACHE BOOL
 "Controls whether security tests should run or not")
 
 if((${TEST_UID} STREQUAL ${TEST_UID_DEFAULT_VALUE}) OR
-   (${TEST_GID}  STREQUAL ${TEST_GID_DEFAULT_VALUE}) OR
-   DISABLE_SECURITY)
+   (${TEST_GID}  STREQUAL ${TEST_GID_DEFAULT_VALUE}))
     message(WARNING "TEST_UID and/or TEST_GID isn't set. "
                     "Security Tests are not runnable "
                     "Please specify them for example "
@@ -140,6 +139,7 @@ add_dependencies(build_tests build_benchmark_tests)
 add_subdirectory(common EXCLUDE_FROM_ALL)
 add_subdirectory(network_tests EXCLUDE_FROM_ALL)
 add_subdirectory(unit_tests EXCLUDE_FROM_ALL)
+add_subdirectory(config_check EXCLUDE_FROM_ALL)
 
 if(benchmark_FOUND)
     add_subdirectory(benchmark_tests EXCLUDE_FROM_ALL)

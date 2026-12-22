@@ -57,6 +57,7 @@ public:
     bool flush();
 
     virtual void stop(bool _due_to_error);
+    async::hook stop_after_drain() override;
     virtual void restart(bool _force = false) = 0;
 
     bool is_client() const;
@@ -80,7 +81,6 @@ public:
     void connect_cbk(boost::system::error_code const& _error);
     void wait_connect_cbk(boost::system::error_code const& _error);
     void wait_connecting_cbk(boost::system::error_code const& _error);
-    virtual void send_cbk(boost::system::error_code const& _error, size_t _bytes, const message_buffer_ptr_t& _sent_msg);
     void flush_cbk(boost::system::error_code const& _error);
 
 public:
@@ -90,15 +90,20 @@ public:
 
 protected:
     enum class cei_state_e : uint8_t { CLOSED, CONNECTING, CONNECTED, ESTABLISHED };
+    // lifecycle on top of the connection state: DRAINING sends what was accepted before stop, then closes
+    enum class stop_mode_e : uint8_t { RUNNING, DRAINING, STOPPED };
 
     enum class connecting_timer_state_e : uint8_t { IN_PROGRESS, FINISH_SUCCESS, FINISH_ERROR };
 
     std::pair<message_buffer_ptr_t, uint32_t> get_front();
     virtual void send_queued(std::pair<message_buffer_ptr_t, uint32_t>& _entry) = 0;
-    virtual void get_configured_times_from_endpoint(service_t _service, method_t _method, std::chrono::nanoseconds* _debouncing,
+    virtual void get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
+                                                    std::chrono::nanoseconds* _debouncing,
                                                     std::chrono::nanoseconds* _maximum_retention) const = 0;
     void close_socket(bool _recreate_socket, bool _due_to_error);
     void close_socket_unlocked(bool _recreate_socket);
+    void on_queue_drained_unlocked();
+    bool abort_drain_unlocked();
     void notify_disconnect(disconnect_reason_e _reason);
     void start_connect_timer();
     void start_connecting_timer();
@@ -151,6 +156,11 @@ protected:
 
     std::atomic<bool> is_sending_;
 
+    // changed under mutex_; read without it to drop incoming data once stopped
+    std::atomic<stop_mode_e> stop_mode_;
+    // guarded by mutex_; set by stop_internal() when draining, fired once by notify_closed()
+    async::trigger on_closed_;
+
     boost::asio::io_context::strand strand_;
 
 private:
@@ -164,6 +174,10 @@ private:
 
     void start_dispatch_timer(const std::chrono::steady_clock::time_point& _now);
     void cancel_dispatch_timer();
+    void move_trains_to_queue();
+    async::hook stop_internal(bool _due_to_error, bool _drain);
+    void discard_queue_unlocked();
+    void notify_closed();
     void recreate_socket();
 };
 

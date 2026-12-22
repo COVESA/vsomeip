@@ -22,7 +22,18 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdlib>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
 
 namespace vsomeip_v3::testing {
 
@@ -810,6 +821,60 @@ TEST_F(increased_initial_delay_with_multiple_instances, sends_stop_offer_for_eac
     EXPECT_TRUE(router_one_sd_gate_->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(2))));
 }
 
+struct sd_repetition_phase : public base_fake_socket_fixture {
+
+    void start_apps() {
+        ecu_two_.add_app(ecu_two_server_name_);
+
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+
+        ASSERT_TRUE(set_udp_data_pipe({ecu_two_.sd_endpoint(), router_two_name_}, udp_party::any(), sd_send_gate_->get_data_pipe()));
+
+        ecu_one_.start_apps();
+        ecu_two_.start_apps();
+
+        server_ = ecu_two_.apps_[ecu_two_server_name_];
+        ASSERT_NE(server_, nullptr);
+        ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+        // A router joins the SD multicast group only after its external routing is ready. Before that, an offer gets no endpoints
+        // and is never sent.
+        ASSERT_TRUE(await_multicast_join(multicast_ep_.address(), 2));
+    }
+
+    // Default service discovery configuration: the test is about vsomeip's own repetition phase.
+    // ecu_one only receives the offers.
+    ecu_setup ecu_one_{"ecu_one", boardnet::ecu_one_config, *socket_manager_};
+    ecu_setup ecu_two_{"ecu_two", ecu_config{boardnet::ecu_two_config}.add_interface({interfaces::boardnet::service_3344}),
+                       *socket_manager_};
+
+    // Default SD multicast group address (VSOMEIP_SD_DEFAULT_MULTICAST); not overridden here.
+    boost::asio::ip::udp::endpoint const multicast_ep_{boost::asio::ip::make_address("224.224.224.0"), 30490};
+
+    std::shared_ptr<someip_gate> sd_send_gate_ = someip_gate::create();
+    app* server_{};
+};
+
+// The offer is sent once, followed by repetitions_max_ repetitions. The timer
+// expiry that ends the repetition phase must not send yet another offer.
+// With the defaults (10ms base delay, 3 repetitions, 1000ms cyclic offer delay) the offers go out at
+// ~0/10/30/70ms and the phase ends at ~150ms, where the extra offer used to be sent. The next offer is a
+// main phase one, which comes at least half a cyclic offer delay after the end of the repetition phase.
+// The quiet window is not scaled: scaling it could let that main phase offer in.
+TEST_F(sd_repetition_phase, sends_repetitions_max_offers_in_repetition_phase) {
+    start_apps();
+
+    server_->offer(interfaces::boardnet::service_3344.instance_);
+
+    auto const& its_sd_config = ecu_two_.config().service_discovery_;
+    someip_sd_record_message const its_offer{sd::entry_type_e::OFFER_SERVICE, static_cast<ttl_t>(its_sd_config.ttl_)};
+    auto const its_expected = size_t{1} + its_sd_config.repetitions_max_;
+
+    ASSERT_TRUE(sd_send_gate_->sd_record_.wait_for_count(its_offer, its_expected)) << sd_send_gate_->sd_record_;
+    EXPECT_FALSE(sd_send_gate_->sd_record_.wait_for_count(its_offer, its_expected + 1, std::chrono::milliseconds(500)))
+            << sd_send_gate_->sd_record_;
+}
+
 struct sd_header_validation : public base_fake_socket_fixture {
     ecu_setup ecu_one_{"ecu_one", boardnet::ecu_one_config, *socket_manager_};
     ecu_setup ecu_two_{"ecu_two", boardnet::ecu_two_config, *socket_manager_};
@@ -863,6 +928,57 @@ TEST_F(sd_header_validation, prs_someipsd_00154_sd_offer_with_nonzero_client_id_
 
     EXPECT_TRUE(client->availability_record_.wait_for_last(service_availability::available(interfaces::boardnet::service_3344.instance_)))
             << "SD OFFER with Client-ID = 0x0000 was not accepted, recorded: " << client->availability_record_;
+}
+
+struct sd_initial_wait_phase : public base_fake_socket_fixture {
+    ecu_setup ecu_one_{"ecu_one", boardnet::ecu_one_config, *socket_manager_};
+    // The initial delay keeps ecu_two in the initial wait phase for the whole test.
+    ecu_setup ecu_two_{
+            "ecu_two",
+            ecu_config{boardnet::ecu_two_config}.with_initial_delay(10000, 10000).add_interface({interfaces::boardnet::service_3344}),
+            *socket_manager_};
+
+    boost::asio::ip::udp::endpoint const multicast_ep_{boost::asio::ip::make_address("224.224.224.0"), 30490};
+};
+
+// A server must not answer a FindService while its offer is still in the initial wait phase.
+TEST_F(sd_initial_wait_phase, find_is_not_answered_during_initial_wait_phase) {
+    ecu_one_.add_guest({"guest_client", 0x1338});
+    ecu_two_.add_guest({"guest_server", 0x1337});
+
+    ecu_one_.prepare();
+    ecu_two_.prepare();
+
+    ecu_one_.start_apps();
+    ecu_two_.start_apps();
+
+    auto* client = ecu_one_.apps_["guest_client"];
+    auto* server = ecu_two_.apps_["guest_server"];
+
+    ASSERT_TRUE(server->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    ASSERT_TRUE(client->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    // A router joins the SD multicast group only after its external routing is ready, which the offer needs to get its endpoints.
+    ASSERT_TRUE(await_multicast_join(multicast_ep_.address(), 2));
+
+    auto sent_by_router_two = someip_gate::create("sent_by_router_two");
+    ASSERT_TRUE(set_udp_data_pipe({ecu_two_.sd_endpoint(), router_two_name_}, udp_party::any(), sent_by_router_two->get_data_pipe()));
+    auto received_by_router_two = someip_gate::create("received_by_router_two");
+    ASSERT_TRUE(set_udp_data_pipe(udp_party::any(), {multicast_ep_, router_two_name_}, received_by_router_two->get_data_pipe()));
+
+    server->offer(interfaces::boardnet::service_3344.instance_);
+    ASSERT_TRUE(wait_for_command("guest_server", router_two_name_, protocol::id_e::OFFER_SERVICE_ID, socket_role::server));
+    client->request_service(interfaces::boardnet::service_3344.instance_);
+
+    auto const has_entry = [](sd::entry_type_e _type) {
+        return [_type](auto const& _record) {
+            return std::any_of(_record.begin(), _record.end(),
+                               [_type](auto const& _entry) { return _entry.id_ == _type && _entry.ttl_ > 0; });
+        };
+    };
+    ASSERT_TRUE(received_by_router_two->sd_record_.wait_for(has_entry(sd::entry_type_e::FIND_SERVICE)));
+    EXPECT_FALSE(sent_by_router_two->sd_record_.wait_for(has_entry(sd::entry_type_e::OFFER_SERVICE),
+                                                         common::scaled_timeout(std::chrono::milliseconds(500))))
+            << sent_by_router_two->sd_record_;
 }
 
 TEST_F(test_field_resubscribe, multiple_clients_partial_unsubscribe) {
@@ -928,7 +1044,8 @@ inline std::ostream& operator<<(std::ostream& _out, client_subscription_report c
 }
 
 struct test_subscription_expiration : public base_fake_socket_fixture {
-    using enum subscription_report_e;
+    static constexpr auto subscribed = subscription_report_e::subscribed;
+    static constexpr auto unsubscribed = subscription_report_e::unsubscribed;
 
     // A one second subscription ttl keeps these tests quick, and offers five times per second
     // keep an on-time renewal from ever being a close call: the peer renews its subscription on
@@ -1130,11 +1247,11 @@ TEST_F(test_subscription_expiration, renewals_keep_the_remote_subscription_alive
     prepare_ecus_and_apps();
     establish_subscription();
 
-    // ecu_one renews on every offer of ecu_two, which ecu_two acknowledges. The repetition phase
-    // accounts for repetitions_max_ + 2 of them and every later one comes renewal_cadence_ after
-    // the previous, so this waits for about two subscription ttls.
+    // ecu_one renews on every offer of ecu_two, which ecu_two acknowledges. The initial offer and
+    // the repetition phase account for repetitions_max_ + 1 of them and every later one comes
+    // renewal_cadence_ after the previous, so this waits for about two subscription ttls.
     size_t const its_acks =
-            ecu_two_.config().service_discovery_.repetitions_max_ + 2 + static_cast<size_t>(2 * subscription_ttl() / renewal_cadence_);
+            ecu_two_.config().service_discovery_.repetitions_max_ + 1 + static_cast<size_t>(2 * subscription_ttl() / renewal_cadence_);
     ASSERT_TRUE(ecu_two_sd_send_gate_->sd_record_.wait_for_count(subscribe_ack(), its_acks, common::scaled_timeout(5 * subscription_ttl())))
             << "ecu_one stopped renewing: " << ecu_two_sd_send_gate_->sd_record_;
     EXPECT_TRUE(provider_subscriptions_.equals({subscribed})) << "a renewed subscription was expired: " << provider_subscriptions_;
@@ -1374,5 +1491,845 @@ TEST_F(duplicate_remote_subscribe, duplicate_entry_does_not_suppress_the_acknowl
     // ... and the merged duplicate must not produce a second one for the repeated field.
     EXPECT_FALSE(initial_notifications_.wait_for_count(pending_field_.event_id_, 2, common::scaled_timeout(std::chrono::milliseconds(500))))
             << "the merged duplicate re-sent the initial event, seen: " << initial_notifications_.to_string();
+}
+
+// Tests for a suspend that lands while service_discovery_impl::on_offer_debounce_timer_expired() runs. It used
+// to cause two issues:
+// - When the handler sent the first offer of a service: it took the service out of collected_offers_ before
+//   inserting it in repetition_phase_timers_, with the operations NOT being covered by the same lock,
+//   (the remove from the collected_offers_ was covered by a mutex, which was then unlocked, and a different
+//   mutex was locked when inserting the offer in the repetition_phase_timers_) at the same time that stop_offer_service
+//   was looking to remove the service from either of the maps.
+//   In the gap between the locks, the offer was not found in either map, only in the function local variable.
+//   This resulted in an offer, that should have been removed, to be inserted in the repetition phase after the stop offer.
+// - On any run of the handler the suspend cancel() cannot stop a handler that is already running or queued,
+//   and the handler re-arms the timer, so the debounce loop kept running while suspended.
+//
+// Both tests suspend while the first offer of a service is held, as that is a point where the handler is known
+// to be running.
+//
+// To hit that window deterministically, the router's IO thread is held while inside the send: the someip_gate
+// sd_predicate on the router's SD send pipe runs synchronously on the sending thread, i.e. inside
+// service_discovery_impl::send(), and blocks there (first_offer_hold) for a fixed time. The test thread issues
+// the stop while the handler is held.
+//
+// What the test must avoid while the hold is active:
+// - The predicate runs with socket_manager's global mutex and the gate's and data pipe's mutexes held. Every
+//   harness call taking them blocks until the hold ends: set_udp_data_pipe(), the gate's block()/block_at()/
+//   wait_for_blocked(), starting or stopping apps, binding, connecting, closing or destroying a fake socket, and
+//   every UDP send of every ECU. Such a call between wait_held() and the stop delays the stop, possibly past the
+//   end of the hold. Hence a single ECU, no consumers, and nothing but the stop after wait_held().
+// - The hold's duration is a guess: the test cannot observe the stop reaching stop_offer_service(). A stop
+//   reaching it after the hold ended runs after the handler, and the test passes without having exercised the
+//   race. It never fails because of it.
+
+/// Holds the router's IO thread at the first offer of the armed service, for a fixed time (see above).
+struct first_offer_hold {
+    explicit first_offer_hold(std::chrono::milliseconds _duration) : duration_(_duration) { }
+
+    void arm(vsomeip::service_t _service) {
+        std::scoped_lock lock(mtx_);
+        armed_ = _service;
+    }
+
+    /// Called by the sd_predicate, i.e. on the router's IO thread inside service_discovery_impl::send().
+    void on_offer(vsomeip::service_t _service, vsomeip::ttl_t _ttl) {
+        std::unique_lock lock(mtx_);
+        if (!armed_ || *armed_ != _service || _ttl == 0) {
+            return;
+        }
+        armed_.reset();
+        held_ = true;
+        cv_.notify_all();
+        // Ends by itself: the stop issued meanwhile blocks the test thread until the hold ends.
+        (void)cv_.wait_for(lock, duration_, [this] { return released_; });
+    }
+
+    [[nodiscard]] bool wait_held(std::chrono::milliseconds _timeout) {
+        std::unique_lock lock(mtx_);
+        return cv_.wait_for(lock, _timeout, [this] { return held_; });
+    }
+
+    /// Ends the hold early. One-shot: once released, nothing is held any more.
+    void release() {
+        std::scoped_lock lock(mtx_);
+        released_ = true;
+        cv_.notify_all();
+    }
+
+private:
+    std::chrono::milliseconds const duration_;
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::optional<vsomeip::service_t> armed_;
+    bool held_{false};
+    bool released_{false};
+};
+
+struct test_stop_during_first_offer : public base_fake_socket_fixture {
+    /// An OfferService entry sent by the router's SD; ttl_ == 0 is a StopOffer.
+    struct sent_offer {
+        vsomeip::service_t service_{};
+        vsomeip::ttl_t ttl_{};
+        std::chrono::steady_clock::time_point time_{};
+
+        // A hidden friend: attribute_recorder::to_string() finds it through the argument's class.
+        friend std::ostream& operator<<(std::ostream& _out, sent_offer const& _offer) {
+            return _out << "{" << std::hex << _offer.service_ << std::dec << " ttl=" << _offer.ttl_ << "}";
+        }
+    };
+
+    // A leaked repetition timer ticks ~200/600/1400ms after the first offer. The resume follows that offer by
+    // little more than the suspend, so these ticks fall inside the resume's initial wait.
+    static constexpr std::chrono::milliseconds initial_delay_{1500};
+    static constexpr uint32_t repetition_base_delay_{200};
+
+    interface iface_{0x3350};
+    interface other_iface_{0x3351};
+
+    ecu_config ecu_cfg_{boardnet::ecu_one_config};
+    ecu_setup ecu_{"ecu_one", ecu_cfg_.add_interface({iface_}, 30510).add_interface({other_iface_}, 30510), *socket_manager_};
+    app* router_{nullptr};
+
+    std::shared_ptr<someip_gate> sd_send_gate_ = someip_gate::create("sd_send_gate");
+    std::shared_ptr<attribute_recorder<sent_offer>> sent_offers_ = std::make_shared<attribute_recorder<sent_offer>>();
+    // Held long enough for the stop to reach stop_offer_service() (see above).
+    std::shared_ptr<first_offer_hold> hold_ = std::make_shared<first_offer_hold>(common::scaled_timeout(std::chrono::milliseconds(200)));
+
+    void start_ecu() {
+        ecu_.config().with_initial_delay(static_cast<uint32_t>(initial_delay_.count()), static_cast<uint32_t>(initial_delay_.count()));
+        ecu_.config().service_discovery_.repetitions_base_delay_ = repetition_base_delay_;
+        ecu_.prepare();
+
+        // Every SD message the router sends passes the predicate, on the router's IO thread.
+        ASSERT_TRUE(set_udp_data_pipe({ecu_.sd_endpoint(), router_one_name_}, udp_party::any(), sd_send_gate_->get_data_pipe()));
+        sd_send_gate_->block_at(someip_gate::sd_predicate{[sent_offers = sent_offers_, hold = hold_](auto const& _message) {
+            auto const its_now = std::chrono::steady_clock::now();
+            for (auto const& its_entry : _message->get_entries()) {
+                if (its_entry->get_type() == sd::entry_type_e::OFFER_SERVICE) {
+                    sent_offers->record({its_entry->get_service(), its_entry->get_ttl(), its_now});
+                }
+            }
+            // Recorded first, so the held message's offers are visible while it is held.
+            for (auto const& its_entry : _message->get_entries()) {
+                if (its_entry->get_type() == sd::entry_type_e::OFFER_SERVICE) {
+                    hold->on_offer(its_entry->get_service(), its_entry->get_ttl());
+                }
+            }
+            // Only observes, never blocks the gate.
+            return false;
+        }});
+
+        ecu_.start_apps();
+        router_ = ecu_.router_;
+        ASSERT_TRUE(router_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    }
+
+    // Runs _stop on the test thread while the first offer of iface_ is held. _stop returns once the hold ended by
+    // itself and the stop went through.
+    void stop_during_first_offer(std::function<void()> const& _stop) {
+        ASSERT_TRUE(hold_->wait_held(common::scaled_timeout(initial_delay_ + std::chrono::seconds(3))))
+                << "the first offer of iface_ was never sent, sent: " << *sent_offers_;
+        _stop();
+    }
+
+    // Time of the first offer (TTL > 0) of _service sent at or after _since, if sent within _timeout.
+    std::optional<std::chrono::steady_clock::time_point>
+    wait_for_offer(vsomeip::service_t _service, std::chrono::steady_clock::time_point _since, std::chrono::milliseconds _timeout) {
+        std::optional<std::chrono::steady_clock::time_point> its_time;
+        (void)sent_offers_->wait_for(
+                [&](auto const& _offers) {
+                    for (auto const& its_offer : _offers) {
+                        if (its_offer.service_ == _service && its_offer.ttl_ > 0 && its_offer.time_ >= _since) {
+                            its_time = its_offer.time_;
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                _timeout);
+        return its_time;
+    }
+
+    void TearDown() override {
+        // A failed assertion can leave a hold to come, which would stall the teardown for its duration.
+        hold_->release();
+        base_fake_socket_fixture::TearDown();
+    }
+};
+
+// A suspend called during the first offer of a service in the middle of the offer debounce timer
+// would leave the offer in the repetition phase, being offered after the resume without respecting the initial wait phase.
+// Check that when the router resumes, the offer is only sent after the initial wait phase,
+// and thus not because the offer is in repetition phase.
+TEST_F(test_stop_during_first_offer, suspend_during_the_first_offer_leaves_no_offer_in_repetition_phase) {
+    start_ecu();
+
+    hold_->arm(iface_.instance_.service_);
+    router_->offer(iface_);
+    stop_during_first_offer([this] { router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED); });
+
+    auto const its_resumed_at = std::chrono::steady_clock::now();
+    router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+
+    auto const its_offered_at =
+            wait_for_offer(iface_.instance_.service_, its_resumed_at, common::scaled_timeout(initial_delay_ + std::chrono::seconds(3)));
+    ASSERT_TRUE(its_offered_at) << "iface_ was never offered after the resume, sent: " << *sent_offers_;
+    EXPECT_GE(*its_offered_at - its_resumed_at, initial_delay_)
+            << "iface_ was offered " << std::chrono::duration_cast<std::chrono::milliseconds>(*its_offered_at - its_resumed_at).count()
+            << "ms after the resume, sent: " << *sent_offers_;
+}
+
+// Check that the offer debounce timer is not running while suspended by offering a service when suspended.
+// Previously, an offer was sent before the initial wait phase was over, since the timer would be running when suspended.
+// Currently, the new offer should only be sent after the initial wait phase is over.
+TEST_F(test_stop_during_first_offer, offer_made_during_a_suspend_waits_the_initial_wait_after_resume) {
+    start_ecu();
+
+    hold_->arm(iface_.instance_.service_);
+    router_->offer(iface_);
+    stop_during_first_offer([this] { router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED); });
+
+    router_->offer(other_iface_);
+    // A loop still running would move other_iface_ into a repetition timer within one debounce tick (20ms).
+    std::this_thread::sleep_for(common::scaled_timeout(std::chrono::milliseconds(100)));
+
+    auto const its_resumed_at = std::chrono::steady_clock::now();
+    router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+
+    auto const its_offered_at = wait_for_offer(other_iface_.instance_.service_, its_resumed_at,
+                                               common::scaled_timeout(initial_delay_ + std::chrono::seconds(3)));
+    ASSERT_TRUE(its_offered_at) << "other_iface_ was never offered after the resume, sent: " << *sent_offers_;
+    EXPECT_GE(*its_offered_at - its_resumed_at, initial_delay_)
+            << "other_iface_ was offered "
+            << std::chrono::duration_cast<std::chrono::milliseconds>(*its_offered_at - its_resumed_at).count()
+            << "ms after the resume, sent: " << *sent_offers_;
+}
+
+// A SubscribeEventgroupNack makes the consumer restart the reliable endpoint of the subscription, as the
+// provider NACKs a reliable subscription when it misses the TCP connection from the subscriber. Unless a
+// SubscribeEventgroupAck in the same SD message proves the provider has that connection: then the NACK has
+// another cause and restarting would only break the eventgroups that are fine.
+// A restart reports the services of the endpoint unavailable to the local clients until it reconnected.
+struct test_subscription_nack_restart : public base_fake_socket_fixture {
+    std::vector<event_spec> const events_{{0x8001, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE},
+                                          {0x8002, {0x2}, vsomeip::reliability_type_e::RT_RELIABLE},
+                                          {0x8003, {0x3}, vsomeip::reliability_type_e::RT_UNRELIABLE}};
+    interface iface_{0x3350, events_, {}};
+    // Offered on the same ports as iface_, so the consumer reaches both services through one TCP connection.
+    interface shared_iface_{
+            0x3351,
+            {{0x8001, {0x1}, vsomeip::reliability_type_e::RT_RELIABLE}, {0x8003, {0x3}, vsomeip::reliability_type_e::RT_UNRELIABLE}},
+            {}};
+
+    ecu_config ecu_one_cfg_{boardnet::ecu_one_config};
+    ecu_config ecu_two_cfg_{boardnet::ecu_two_config};
+
+    ecu_setup ecu_one_{"ecu_one", ecu_one_cfg_.add_interface({iface_}).add_interface({shared_iface_}), *socket_manager_};
+    ecu_setup ecu_two_{"ecu_two", ecu_two_cfg_.add_interface({iface_}).add_interface({shared_iface_}), *socket_manager_};
+
+    event_ids tcp_event_one_{iface_.instance_, iface_.events_[0]};
+    event_ids tcp_event_two_{iface_.instance_, iface_.events_[1]};
+    event_ids udp_event_{iface_.instance_, iface_.events_[2]};
+    event_ids shared_tcp_event_{shared_iface_.instance_, shared_iface_.events_[0]};
+
+    std::string const second_client_name_{"ecu_one_second_client"};
+
+    std::chrono::milliseconds const no_restart_timeout_{common::scaled_timeout(std::chrono::milliseconds(500))};
+
+    void subscribe_all() {
+        ecu_one_.add_app(ecu_one_client_name_);
+        ecu_one_.add_app(second_client_name_);
+        ecu_two_.add_app(ecu_two_server_name_);
+        ecu_one_.prepare();
+        ecu_two_.prepare();
+        ecu_one_.start_apps();
+        ecu_two_.start_apps();
+
+        ecu_two_.apps_[ecu_two_server_name_]->offer(iface_);
+        ecu_two_.apps_[ecu_two_server_name_]->offer(shared_iface_);
+
+        auto* consumer = ecu_one_.router_;
+        consumer->request_service(iface_.instance_);
+        consumer->request_service(shared_iface_.instance_);
+        ASSERT_TRUE(consumer->availability_record_.wait_for_any(service_availability::available(iface_.instance_)));
+        ASSERT_TRUE(consumer->availability_record_.wait_for_any(service_availability::available(shared_iface_.instance_)));
+        for (auto const& its_event : {tcp_event_one_, tcp_event_two_, udp_event_, shared_tcp_event_}) {
+            consumer->subscribe_event(its_event);
+            ASSERT_TRUE(consumer->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(its_event)));
+        }
+        ASSERT_TRUE(await_connection(ecu_one_.router_name_, ecu_two_.router_name_));
+
+        client_ = ecu_one_.apps_[ecu_one_client_name_];
+        client_->request_service(iface_.instance_);
+        ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(iface_.instance_)));
+
+        second_client_ = ecu_one_.apps_[second_client_name_];
+        second_client_->request_service(iface_.instance_);
+        second_client_->request_service(shared_iface_.instance_);
+        ASSERT_TRUE(second_client_->availability_record_.wait_for_any(service_availability::available(iface_.instance_)));
+        ASSERT_TRUE(second_client_->availability_record_.wait_for_any(service_availability::available(shared_iface_.instance_)));
+
+        client_->availability_record_.clear();
+        second_client_->availability_record_.clear();
+    }
+
+    /// The local client saw the service go unavailable and come back.
+    [[nodiscard]] bool saw_availability_toggle(app* _client, service_instance const& _si) {
+        return _client->availability_record_.wait_for_sequence(
+                {service_availability::unavailable(_si), service_availability::available(_si)});
+    }
+
+    /// The local client never saw the service go unavailable.
+    [[nodiscard]] bool saw_no_unavailability(app* _client, service_instance const& _si) {
+        return !_client->availability_record_.wait_for_any(service_availability::unavailable(_si), no_restart_timeout_);
+    }
+
+    [[nodiscard]] bool client_saw_availability_toggle() { return saw_availability_toggle(client_, iface_.instance_); }
+
+    [[nodiscard]] bool client_saw_no_unavailability() { return saw_no_unavailability(client_, iface_.instance_); }
+
+    app* client_{nullptr};
+    app* second_client_{nullptr};
+
+    /// Answers the subscriptions as the provider would, see construct_subscription_answers.
+    void answer(std::vector<std::pair<event_ids, bool>> const& _answers) {
+        send_someip_sd_message(construct_subscription_answers(_answers), {boardnet::ecu_three_config.unicast_ip_, 30490},
+                               ecu_one_.sd_endpoint());
+    }
+};
+
+TEST_F(test_subscription_nack_restart, nack_restarts_the_reliable_endpoint) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "the reliable endpoint was not restarted on a SubscribeEventgroupNack";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_in_the_same_message_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck in the same message proved the TCP connection";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the local client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_after_the_nack_in_the_same_message_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}, {tcp_event_one_, true}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted before the SubscribeEventgroupAck later in the same message was considered";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the local client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_in_a_previous_message_does_not_prevent_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}});
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "a SubscribeEventgroupAck of an earlier message prevented the restart, but it proves nothing "
+                                      "about the TCP connection when the SubscribeEventgroupNack arrives";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_of_an_unreliable_eventgroup_does_not_prevent_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{udp_event_, true}, {tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "a SubscribeEventgroupAck of an unreliable eventgroup prevented the restart, but its "
+                                      "subscription carried no TCP option, so it proves nothing about the TCP connection";
+    EXPECT_TRUE(client_saw_availability_toggle())
+            << "the restart was not reported to the local client, seen: " << client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, nack_of_an_unreliable_eventgroup_does_not_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{udp_event_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "a SubscribeEventgroupNack of an unreliable eventgroup restarted the reliable endpoint";
+    EXPECT_TRUE(client_saw_no_unavailability())
+            << "the first client saw the service go unavailable without a restart " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, restart_is_reported_to_every_client_of_the_connection) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_two_, false}});
+
+    EXPECT_TRUE(drop_watch.wait()) << "the reliable endpoint was not restarted on a SubscribeEventgroupNack";
+    EXPECT_TRUE(saw_availability_toggle(client_, iface_.instance_))
+            << "the restart was not reported to the first client, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_availability_toggle(second_client_, iface_.instance_))
+            << "the restart was not reported to the second client of the NACKed service, seen: "
+            << second_client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_availability_toggle(second_client_, shared_iface_.instance_))
+            << "the restart was not reported for the service that only shares the connection, seen: "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, no_client_of_the_connection_sees_a_skipped_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{tcp_event_one_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck in the same message proved the TCP connection";
+    EXPECT_TRUE(saw_no_unavailability(client_, iface_.instance_))
+            << "the first client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, iface_.instance_))
+            << "the second client saw the NACKed service go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+}
+
+TEST_F(test_subscription_nack_restart, ack_of_another_service_on_the_same_connection_prevents_the_restart) {
+    subscribe_all();
+
+    auto drop_watch = watch_connection_drop(ecu_one_.router_name_, ecu_two_.router_name_);
+    answer({{shared_tcp_event_, true}, {tcp_event_two_, false}});
+
+    EXPECT_FALSE(drop_watch.wait(no_restart_timeout_))
+            << "the reliable endpoint was restarted although a SubscribeEventgroupAck of another service on the same connection "
+               "proved the TCP connection";
+    EXPECT_TRUE(saw_no_unavailability(client_, iface_.instance_))
+            << "the first client saw the service go unavailable without a restart, seen: " << client_->availability_record_.to_string();
+    EXPECT_TRUE(saw_no_unavailability(second_client_, shared_iface_.instance_))
+            << "the second client saw the service sharing the connection go unavailable without a restart, seen: "
+            << second_client_->availability_record_.to_string();
+}
+
+// The debounce collects offers and finds together: one timer, armed by the first offer or find collected after its last
+// expiry, moves everything collected meanwhile into one repetition batch, which is sent in one message and repeated on
+// one timer.
+struct sent_sd_message {
+    struct entry {
+        sd::entry_type_e type_{};
+        vsomeip::service_t service_{};
+        vsomeip::ttl_t ttl_{};
+    };
+
+    std::chrono::steady_clock::time_point time_{};
+    std::chrono::milliseconds offset_{};
+    std::vector<entry> entries_;
+
+    [[nodiscard]] bool carries_offer(vsomeip::service_t _service, bool _alive = true) const {
+        return std::any_of(entries_.begin(), entries_.end(), [&](entry const& _entry) {
+            return _entry.type_ == sd::entry_type_e::OFFER_SERVICE && _entry.service_ == _service && (_entry.ttl_ > 0) == _alive;
+        });
+    }
+
+    [[nodiscard]] bool carries_find(vsomeip::service_t _service) const {
+        return std::any_of(entries_.begin(), entries_.end(), [&](entry const& _entry) {
+            return _entry.type_ == sd::entry_type_e::FIND_SERVICE && _entry.service_ == _service;
+        });
+    }
+
+    static char const* name_of(entry const& _entry) {
+        if (_entry.type_ == sd::entry_type_e::FIND_SERVICE) {
+            return "FIND";
+        }
+        return _entry.ttl_ > 0 ? "OFFER" : "STOP_OFFER";
+    }
+
+    friend std::ostream& operator<<(std::ostream& _out, sent_sd_message const& _message) {
+        _out << "{@" << _message.offset_.count() << "ms";
+        for (auto const& its_entry : _message.entries_) {
+            _out << " " << name_of(its_entry) << ":" << std::hex << its_entry.service_ << std::dec;
+        }
+        return _out << "}";
+    }
+};
+
+using sent_sd_messages = std::shared_ptr<attribute_recorder<sent_sd_message>>;
+using sent_sd_message_predicate = std::function<bool(sent_sd_message const&)>;
+
+// Records every SD message passing _gate into _messages. The predicate only observes, it never blocks the gate.
+void record_sd_messages(someip_gate& _gate, sent_sd_messages const& _messages) {
+    auto const its_start = std::chrono::steady_clock::now();
+    _gate.block_at(someip_gate::sd_predicate{[_messages, its_start](auto const& _message) {
+        sent_sd_message its_message;
+        its_message.time_ = std::chrono::steady_clock::now();
+        its_message.offset_ = std::chrono::duration_cast<std::chrono::milliseconds>(its_message.time_ - its_start);
+        for (auto const& its_entry : _message->get_entries()) {
+            if (its_entry->get_type() == sd::entry_type_e::OFFER_SERVICE || its_entry->get_type() == sd::entry_type_e::FIND_SERVICE) {
+                its_message.entries_.push_back({its_entry->get_type(), its_entry->get_service(), its_entry->get_ttl()});
+            }
+        }
+        _messages->record(its_message);
+        return false;
+    }});
+}
+
+// The first recorded message passing _predicate, waiting up to _timeout for one.
+std::optional<sent_sd_message> wait_for_message(sent_sd_messages const& _messages, sent_sd_message_predicate const& _predicate,
+                                                std::chrono::milliseconds _timeout = common::scaled_timeout(std::chrono::seconds(3))) {
+    std::optional<sent_sd_message> its_message;
+    (void)_messages->wait_for(
+            [&](auto const& _record) {
+                auto const it = std::find_if(_record.begin(), _record.end(), _predicate);
+                if (it == _record.end()) {
+                    return false;
+                }
+                its_message = *it;
+                return true;
+            },
+            _timeout);
+    return its_message;
+}
+
+// A copy of the messages recorded so far.
+std::vector<sent_sd_message> recorded(sent_sd_messages const& _messages) {
+    std::vector<sent_sd_message> its_copy;
+    (void)_messages->wait_for(
+            [&](auto const& _record) {
+                its_copy = _record;
+                return true;
+            },
+            std::chrono::milliseconds(0));
+    return its_copy;
+}
+
+size_t count_messages(std::vector<sent_sd_message> const& _messages, sent_sd_message_predicate const& _predicate) {
+    return static_cast<size_t>(std::count_if(_messages.begin(), _messages.end(), _predicate));
+}
+
+auto offer_of(interface const& _iface, bool _alive = true) {
+    return [its_service = _iface.instance_.service_, _alive](sent_sd_message const& _message) {
+        return _message.carries_offer(its_service, _alive);
+    };
+}
+
+auto find_of(interface const& _iface) {
+    return [its_service = _iface.instance_.service_](sent_sd_message const& _message) { return _message.carries_find(its_service); };
+}
+
+template<typename... Predicates>
+auto carries_any(Predicates... _predicates) {
+    return [=](sent_sd_message const& _message) { return (_predicates(_message) || ...); };
+}
+
+template<typename... Predicates>
+auto carries_all(Predicates... _predicates) {
+    return [=](sent_sd_message const& _message) { return (_predicates(_message) && ...); };
+}
+
+std::chrono::milliseconds::rep ms_between(std::chrono::steady_clock::time_point _from, std::chrono::steady_clock::time_point _to) {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(_to - _from).count();
+}
+
+struct sd_debounce : public base_fake_socket_fixture {
+    // Offered by the router.
+    interface iface_{0x3350};
+    interface other_iface_{0x3352};
+    interface third_iface_{0x3354};
+    // Only requested: no ECU offers them, so their finds are never answered.
+    interface remote_iface_{0x3351};
+    interface other_remote_iface_{0x3353};
+    interface third_remote_iface_{0x3355};
+    interface fourth_remote_iface_{0x3357};
+
+    ecu_setup ecu_{"ecu_one", ecu_config{boardnet::ecu_one_config}.add_interface({iface_, other_iface_, third_iface_}, 30510),
+                   *socket_manager_};
+    app* router_{nullptr};
+
+    boost::asio::ip::udp::endpoint const multicast_ep_{boost::asio::ip::make_address("224.224.224.0"), 30490};
+    std::shared_ptr<someip_gate> sd_send_gate_ = someip_gate::create("sd_send_gate");
+    sent_sd_messages sent_messages_ = std::make_shared<attribute_recorder<sent_sd_message>>();
+
+    // Pins the initial wait phase to _initial_delay, prepares the ECU with the configuration the test set so far, records
+    // every SD message its router sends and starts it.
+    void start_ecu(std::chrono::milliseconds _initial_delay) {
+        ecu_.config().with_initial_delay(static_cast<uint32_t>(_initial_delay.count()), static_cast<uint32_t>(_initial_delay.count()));
+        ecu_.prepare();
+
+        ASSERT_TRUE(set_udp_data_pipe({ecu_.sd_endpoint(), router_one_name_}, udp_party::any(), sd_send_gate_->get_data_pipe()));
+        record_sd_messages(*sd_send_gate_, sent_messages_);
+
+        ecu_.start_apps();
+        router_ = ecu_.router_;
+        ASSERT_TRUE(router_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+        // The router joins the SD multicast group once its external routing is ready, which the offers need to get their endpoints.
+        ASSERT_TRUE(await_multicast_join(multicast_ep_.address()));
+    }
+
+    // Offers iface_ as a sentinel and waits for its first offer: once it is on the wire, the initial wait phase is over and the regular
+    // debounce collects.
+    void pass_initial_wait_phase(std::chrono::milliseconds _initial_delay) {
+        router_->offer(iface_);
+        ASSERT_TRUE(wait_for_message(sent_messages_, offer_of(iface_),
+                                     common::scaled_timeout(_initial_delay + std::chrono::milliseconds(500))));
+    }
+};
+
+TEST_F(sd_debounce, offer_and_find_of_the_same_debounce_are_sent_in_one_message) {
+    std::chrono::milliseconds initial_delay{100};
+    start_ecu(initial_delay);
+
+    router_->offer(iface_);
+    router_->request_service(remote_iface_.instance_);
+
+    ASSERT_TRUE(wait_for_message(sent_messages_, carries_all(offer_of(iface_), find_of(remote_iface_)),
+                                 common::scaled_timeout(initial_delay + std::chrono::milliseconds(500))));
+}
+
+// The same for the regular debounce, i.e. once the initial wait phase is over.
+TEST_F(sd_debounce, offer_and_find_of_the_same_debounce_are_sent_in_one_message_after_the_initial_wait_phase) {
+    std::chrono::milliseconds initial_delay{100};
+    start_ecu(initial_delay);
+    pass_initial_wait_phase(initial_delay);
+
+    router_->offer(other_iface_);
+    router_->request_service(remote_iface_.instance_);
+
+    ASSERT_TRUE(wait_for_message(sent_messages_, carries_all(offer_of(other_iface_), find_of(remote_iface_))));
+}
+
+// A request made while suspended is sent after the resume, once the initial wait phase is over, in the message of the offers.
+TEST_F(sd_debounce, find_requested_during_a_suspend_waits_the_initial_wait_phase_after_resume) {
+    std::chrono::milliseconds initial_delay{100};
+    start_ecu(initial_delay);
+    pass_initial_wait_phase(initial_delay);
+
+    router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+    // Stop offer sent during suspend.
+    ASSERT_TRUE(wait_for_message(sent_messages_, offer_of(iface_, false)));
+
+    router_->request_service(remote_iface_.instance_);
+    router_->offer(other_iface_);
+    // A debounce still running while suspended would send them within one debounce tick (20ms).
+    EXPECT_FALSE(wait_for_message(sent_messages_, carries_any(find_of(remote_iface_), offer_of(other_iface_)),
+                                  common::scaled_timeout(std::chrono::milliseconds(200))));
+
+    auto const its_resumed_at = std::chrono::steady_clock::now();
+    router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
+
+    auto const its_first = wait_for_message(sent_messages_, carries_all(find_of(remote_iface_), offer_of(other_iface_)),
+                                            common::scaled_timeout(initial_delay + std::chrono::milliseconds(250)));
+    ASSERT_TRUE(its_first);
+    EXPECT_GE(its_first->time_ - its_resumed_at, initial_delay);
+}
+
+// With repetitions_max 0 there is no repetition phase: a find is sent once, an offer once and then from the main phase
+TEST_F(sd_debounce, no_repetitions_when_repetitions_max_is_zero) {
+    std::chrono::milliseconds initial_delay{150};
+    std::chrono::milliseconds cyclic_offer_delay{500};
+    ecu_.config().service_discovery_.repetitions_max_ = 0;
+    ecu_.config().service_discovery_.cyclic_offer_delay_ = cyclic_offer_delay;
+    start_ecu(initial_delay);
+
+    router_->offer(iface_);
+    router_->request_service(remote_iface_.instance_);
+
+    auto const its_first = wait_for_message(sent_messages_, carries_all(offer_of(iface_), find_of(remote_iface_)),
+                                            common::scaled_timeout(initial_delay + std::chrono::milliseconds(250)));
+    ASSERT_TRUE(its_first);
+
+    // No repetition follows
+    auto const after_first = [&](sent_sd_message const& _message) {
+        return _message.time_ > its_first->time_ && carries_any(offer_of(iface_), find_of(remote_iface_))(_message);
+    };
+    EXPECT_FALSE(wait_for_message(sent_messages_, after_first, (cyclic_offer_delay / 2)));
+
+    // The offer is sent again from the main phase, the find never.
+    auto const its_cyclic = wait_for_message(
+            sent_messages_,
+            [&](sent_sd_message const& _message) {
+                return _message.time_ > its_first->time_ && offer_of(iface_)(_message) && !find_of(remote_iface_)(_message);
+            },
+            common::scaled_timeout(2 * cyclic_offer_delay + std::chrono::seconds(3)));
+    ASSERT_TRUE(its_cyclic);
+    EXPECT_GE(its_cyclic->time_ - its_first->time_, cyclic_offer_delay);
+    EXPECT_EQ(1u, count_messages(recorded(sent_messages_), find_of(remote_iface_)));
+}
+
+// Many offers and finds, a startup burst within the initial wait phase and then bursts at random times: every one of them is
+// sent repetitions_max + 1 times, the entries one debounce collected stay together through their repetition phase, two
+// debounces end at least one debounce time apart and the repetitions of a batch keep the doubling delays. The schedule is random
+TEST_F(sd_debounce, random_offers_and_finds_are_batched_and_repeated_together) {
+    size_t offers_count{60};
+    size_t finds_count{100};
+    // The startup burst: more entries than one SD datagram holds (16 bytes per entry, VSOMEIP_MAX_UDP_SD_PAYLOAD 1380), so its
+    // batch is split, and to be issued well within the initial wait phase.
+    size_t startup_burst{100};
+    size_t max_burst{8};
+    std::chrono::milliseconds initial_delay{500};
+    // Long enough for the gaps between messages to tell the debounces apart under load.
+    std::chrono::milliseconds debounce_time{100};
+    uint32_t repetitions_base_delay{200};
+    // Messages closer than this are one send: a batch too big for one datagram is split.
+    std::chrono::milliseconds burst_gap{25};
+    // The time a message needs from its timer's expiry to the fake socket.
+    auto const its_tolerance = common::scaled_timeout(std::chrono::milliseconds(20));
+
+    std::vector<interface> its_offered;
+    for (size_t i = 0; i < offers_count; ++i) {
+        its_offered.emplace_back(static_cast<vsomeip::service_t>(0x4000 + i));
+    }
+    std::vector<interface> its_requested;
+    for (size_t i = 0; i < finds_count; ++i) {
+        its_requested.emplace_back(static_cast<vsomeip::service_t>(0x5000 + i));
+    }
+
+    ecu_.config().add_interface(its_offered, 30520).with_debounce_time(debounce_time);
+    ecu_.config().service_discovery_.repetitions_base_delay_ = repetitions_base_delay;
+    // Keeps the main phase out of the test: every offer seen is a repetition phase one.
+    ecu_.config().service_discovery_.cyclic_offer_delay_ = std::chrono::seconds(10);
+    start_ecu(initial_delay);
+
+    auto const its_seed = std::random_device{}();
+    TEST_LOG << "random schedule seed " << its_seed;
+    std::mt19937 its_rng(its_seed);
+
+    // Every offer and find once, in random order: the startup burst first, then bursts of random size separated by pauses of up
+    // to three debounces.
+    std::vector<std::function<void()>> its_actions;
+    for (auto const& its_iface : its_offered) {
+        its_actions.emplace_back([this, &its_iface] { router_->offer(its_iface); });
+    }
+    for (auto const& its_iface : its_requested) {
+        its_actions.emplace_back([this, &its_iface] { router_->request_service(its_iface.instance_); });
+    }
+    std::shuffle(its_actions.begin(), its_actions.end(), its_rng);
+    std::uniform_int_distribution<size_t> its_burst_size{1, max_burst};
+    std::uniform_int_distribution<std::chrono::milliseconds::rep> its_pause{0, 3 * debounce_time.count()};
+    size_t i{0};
+    for (; i < startup_burst; ++i) {
+        its_actions[i]();
+    }
+    while (i < its_actions.size()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(its_pause(its_rng)));
+        for (auto its_burst = its_burst_size(its_rng); its_burst > 0 && i < its_actions.size(); --its_burst, ++i) {
+            its_actions[i]();
+        }
+    }
+
+    auto const its_reps = ecu_.config().service_discovery_.repetitions_max_;
+    auto const its_expected = size_t{its_reps} + 1;
+    // The repetition phase of the last batch ends (2^reps - 1) base delays after it opened.
+    auto const its_phase = std::chrono::milliseconds(repetitions_base_delay * ((1u << its_reps) - 1));
+    auto const all_sent = [&](std::vector<sent_sd_message> const& _messages) {
+        return std::all_of(its_offered.begin(), its_offered.end(),
+                           [&](interface const& _iface) { return count_messages(_messages, offer_of(_iface)) >= its_expected; })
+                && std::all_of(its_requested.begin(), its_requested.end(),
+                               [&](interface const& _iface) { return count_messages(_messages, find_of(_iface)) >= its_expected; });
+    };
+    ASSERT_TRUE(
+            sent_messages_->wait_for(all_sent, common::scaled_timeout(initial_delay + debounce_time + its_phase + std::chrono::seconds(3))))
+            << "seed " << its_seed << ": not every offer and find was sent " << its_expected << " times, sent: " << *sent_messages_;
+    // Lets a repetition too many of the last batches show up.
+    std::this_thread::sleep_for(common::scaled_timeout(std::chrono::milliseconds(300)));
+    auto const its_messages = recorded(sent_messages_);
+
+    // Bursts: consecutive messages closer than burst_gap are one send.
+    std::vector<size_t> its_burst_of(its_messages.size());
+    for (size_t i = 0, its_burst = 0; i < its_messages.size(); ++i) {
+        if (i > 0 && its_messages[i].time_ - its_messages[i - 1].time_ >= burst_gap) {
+            ++its_burst;
+        }
+        its_burst_of[i] = its_burst;
+    }
+    // Per entry, the bursts it was sent in and when.
+    using entry_key = std::pair<sd::entry_type_e, vsomeip::service_t>;
+    struct appearance {
+        size_t burst_{};
+        std::chrono::steady_clock::time_point time_{};
+    };
+    std::map<entry_key, std::vector<appearance>> its_appearances;
+    for (size_t i = 0; i < its_messages.size(); ++i) {
+        for (auto const& its_entry : its_messages[i].entries_) {
+            if (its_entry.ttl_ == 0) {
+                continue;
+            }
+            auto& its_list = its_appearances[{its_entry.type_, its_entry.service_}];
+            if (its_list.empty() || its_list.back().burst_ != its_burst_of[i]) {
+                its_list.push_back({its_burst_of[i], its_messages[i].time_});
+            }
+        }
+    }
+    // Batches: the entries first sent in the same burst, by that burst.
+    std::map<size_t, std::vector<entry_key>> its_batches;
+    for (auto const& [its_key, its_list] : its_appearances) {
+        its_batches[its_list.front().burst_].push_back(its_key);
+    }
+    TEST_LOG << "seed " << its_seed << ": " << its_messages.size() << " messages in "
+             << (its_messages.empty() ? 0 : its_burst_of.back() + 1) << " bursts, " << its_batches.size() << " batches";
+    auto const describe = [](entry_key const& _key) {
+        std::ostringstream its_stream;
+        its_stream << (_key.first == sd::entry_type_e::FIND_SERVICE ? "FIND:" : "OFFER:") << std::hex << _key.second;
+        return its_stream.str();
+    };
+    auto const bursts_of = [&](entry_key const& _key) {
+        std::vector<size_t> its_bursts;
+        for (auto const& its_appearance : its_appearances[_key]) {
+            its_bursts.push_back(its_appearance.burst_);
+        }
+        return its_bursts;
+    };
+
+    // 1. Everything was sent exactly repetitions_max + 1 times, offers and finds alike.
+    EXPECT_EQ(offers_count + finds_count, its_appearances.size()) << "seed " << its_seed << ", sent: " << *sent_messages_;
+    for (auto const& [its_key, its_list] : its_appearances) {
+        EXPECT_EQ(its_expected, its_list.size()) << "seed " << its_seed << ": " << describe(its_key) << " was sent " << its_list.size()
+                                                 << " times, sent: " << *sent_messages_;
+    }
+
+    // 2. The entries of a batch stay together: every repetition of one carries all of them.
+    for (auto const& [its_opening, its_keys] : its_batches) {
+        auto const its_reference = bursts_of(its_keys.front());
+        for (auto const& its_key : its_keys) {
+            EXPECT_EQ(its_reference, bursts_of(its_key)) << "seed " << its_seed << ": " << describe(its_key) << " left the batch of "
+                                                         << describe(its_keys.front()) << ", sent: " << *sent_messages_;
+        }
+    }
+
+    // 3. Two debounces end at least one debounce time apart: the timer is only re-armed once it expired.
+    std::optional<std::chrono::steady_clock::time_point> its_previous_opening;
+    for (auto const& [its_opening, its_keys] : its_batches) {
+        auto const its_opened_at = its_appearances[its_keys.front()].front().time_;
+        if (its_previous_opening) {
+            EXPECT_GE(its_opened_at - *its_previous_opening, debounce_time - its_tolerance)
+                    << "seed " << its_seed << ": the batch of " << describe(its_keys.front()) << " opened "
+                    << ms_between(*its_previous_opening, its_opened_at) << "ms after the previous one, sent: " << *sent_messages_;
+        }
+        its_previous_opening = its_opened_at;
+    }
+
+    // 4. The k-th repetition of a batch comes (2^k - 1) base delays after its first message.
+    for (auto const& [its_opening, its_keys] : its_batches) {
+        auto const& its_list = its_appearances[its_keys.front()];
+        for (size_t k = 1; k < its_list.size(); ++k) {
+            auto const its_delay = std::chrono::milliseconds(repetitions_base_delay * ((1u << k) - 1));
+            EXPECT_GE(its_list[k].time_ - its_list.front().time_, its_delay - its_tolerance)
+                    << "seed " << its_seed << ": repetition " << k << " of the batch of " << describe(its_keys.front()) << " came "
+                    << ms_between(its_list.front().time_, its_list[k].time_) << "ms after its first message, sent: " << *sent_messages_;
+        }
+    }
 }
 }

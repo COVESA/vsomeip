@@ -172,11 +172,6 @@ TEST(ut_commands_roundtrip, offered_services_request_roundtrip) {
     EXPECT_EQ(roundtrip(cmd), cmd);
 }
 
-TEST(ut_commands_roundtrip, resend_provided_events_roundtrip) {
-    auto cmd = create_resend_provided_events_cmd(0x00FF, 0x0000ABCD);
-    EXPECT_EQ(roundtrip(cmd), cmd);
-}
-
 // --- Service commands (composite payload) ---
 
 TEST(ut_commands_roundtrip, release_service_roundtrip) {
@@ -661,7 +656,7 @@ TEST(ut_commands_roundtrip, deserialize_rejects_truncated_header) {
 }
 
 TEST(ut_commands_roundtrip, deserialize_rejects_truncated_payload) {
-    auto cmd = create_resend_provided_events_cmd(0x04CF, 0x00001234);
+    auto cmd = create_update_security_policy_response_cmd(0x04CF, 0x00001234);
     std::vector<uint8_t> buf(wire_size(cmd));
     serialize(cmd, buf.data());
 
@@ -669,7 +664,7 @@ TEST(ut_commands_roundtrip, deserialize_rejects_truncated_payload) {
     auto const hdr_size = deserialize(hdr, buf.data(), static_cast<uint32_t>(buf.size()));
     ASSERT_GT(hdr_size, 0u);
 
-    pending_remote_offer_id_t payload{};
+    uint32_t payload{};
     EXPECT_FALSE(deserialize(payload, buf.data() + hdr_size, static_cast<uint32_t>(buf.size()) - hdr_size - 1));
 }
 

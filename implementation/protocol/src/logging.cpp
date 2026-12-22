@@ -52,8 +52,6 @@ char const* to_string(id_e _id) {
         return "OFFERED_SERVICES_RESPONSE_ID";
     case protocol::id_e::UNSUBSCRIBE_ACK_ID:
         return "UNSUBSCRIBE_ACK_ID";
-    case protocol::id_e::RESEND_PROVIDED_EVENTS_ID:
-        return "RESEND_PROVIDED_EVENTS_ID";
     case protocol::id_e::UPDATE_SECURITY_POLICY_ID:
         return "UPDATE_SECURITY_POLICY_ID";
     case protocol::id_e::UPDATE_SECURITY_POLICY_RESPONSE_ID:

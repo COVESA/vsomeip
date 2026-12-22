@@ -36,6 +36,10 @@ void routing_client_state_machine::target_shutdown() {
     shall_run_ = false;
 }
 
+bool routing_client_state_machine::shutdown_requested() const {
+    return !shall_run_;
+}
+
 void routing_client_state_machine::target_running() {
     shall_run_ = true;
 }

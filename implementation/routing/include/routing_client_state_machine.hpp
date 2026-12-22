@@ -96,6 +96,14 @@ public:
     void target_shutdown();
 
     /**
+     * @brief Whether target_shutdown() was called and not yet reverted by target_running().
+     *
+     * Must be called with routing_manager_client::mutex_ held - see the class-level
+     * Thread Safety note. shall_run_ has no locking of its own.
+     */
+    bool shutdown_requested() const;
+
+    /**
      * @brief Signal that the state machine should accept new transitions.
      *
      * This is the default state. Call this after target_shutdown() to

@@ -173,6 +173,45 @@ struct test_concurrent_registration : base_fake_socket_fixture {
     app* routingmanagerd_{};
 };
 
+TEST_F(test_client_lifecycle, start_stop_start_with_one_application) {
+    /// check that we can start-stop-start an application
+
+    start_router();
+
+    client_ = start_client(client_name_);
+    ASSERT_NE(client_, nullptr);
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    client_->stop();
+    client_->app_state_record_.clear();
+    ASSERT_TRUE(client_->start());
+
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+}
+
+TEST_F(test_client_lifecycle, start_stop_start_with_two_applications) {
+    /// check that we can start-stop-start an application
+
+    start_router();
+
+    client_ = start_client(client_name_);
+    server_ = start_client(server_name_);
+    ASSERT_NE(client_, nullptr);
+    ASSERT_NE(server_, nullptr);
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+
+    client_->stop();
+    server_->stop();
+    client_->app_state_record_.clear();
+    server_->app_state_record_.clear();
+    ASSERT_TRUE(client_->start());
+    ASSERT_TRUE(server_->start());
+
+    ASSERT_TRUE(client_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+    ASSERT_TRUE(server_->app_state_record_.wait_for_last(vsomeip::state_type_e::ST_REGISTERED));
+}
+
 TEST_F(test_client_lifecycle, router_consumes_field_before_service_tries_to_offer_field_is_updated_before_registration) {
 
     start_router();
@@ -875,6 +914,46 @@ TEST_F(test_client_lifecycle, reoffer_after_stop_fires_available) {
     ASSERT_TRUE(client_->availability_record_.wait_for([&expected_availabilities](const auto& record) {
         return record == expected_availabilities;
     })) << client_->availability_record_;
+}
+
+TEST_F(test_client_lifecycle, reoffer_after_stop_offer_with_mismatched_minor_is_accepted) {
+    /**
+     * 1. offer service with specified minor 5
+     * 2. stop_offer service with DEFAULT_MINOR (stop_offer_service() defaults to), ie. != 5.
+     *    This *must not* result in a stale entry in the router
+     * 3. re-offer service with minor 5 is accepted and triggers an availability callback
+     * A handler registered for minor 5 must see every transition, too (it is only called for
+     * routing info carrying a minor >= 5).
+     **/
+    service_instance const offered{.service_ = 0x3346, .instance_ = 0x1, .major_ = 1, .minor_ = 5};
+    service_instance const mismatched_minor{.service_ = 0x3346, .instance_ = 0x1, .major_ = 1, .minor_ = vsomeip::DEFAULT_MINOR};
+    std::vector<service_availability> const expected_availabilities = {
+            service_availability::available(offered),
+            service_availability::unavailable(offered),
+            service_availability::available(offered),
+            service_availability::unavailable(offered),
+    };
+
+    start_apps();
+    client_->register_availability_bool_handler(offered);
+    client_->request_service(offered);
+    server_->offer(offered);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(offered))) << client_->availability_record_;
+    ASSERT_TRUE(client_->bool_availability_record_.wait_for_last(service_state{offered, true})) << client_->bool_availability_record_;
+
+    server_->stop_offer(mismatched_minor);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::unavailable(offered))) << client_->availability_record_;
+    ASSERT_TRUE(client_->bool_availability_record_.wait_for_last(service_state{offered, false})) << client_->bool_availability_record_;
+
+    server_->offer(offered);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(offered))) << client_->availability_record_;
+    ASSERT_TRUE(client_->bool_availability_record_.wait_for_last(service_state{offered, true})) << client_->bool_availability_record_;
+
+    server_->stop_offer(offered);
+    EXPECT_TRUE(client_->availability_record_.wait_for([&expected_availabilities](const auto& record) {
+        return record == expected_availabilities;
+    })) << client_->availability_record_;
+    EXPECT_TRUE(client_->bool_availability_record_.wait_for_last(service_state{offered, false})) << client_->bool_availability_record_;
 }
 
 TEST_F(test_client_lifecycle, service_re_request_does_not_block_new_request) {
@@ -2029,8 +2108,8 @@ TEST_F(test_provider_consumer_error_isolation, stale_consumer_and_provider_of_ol
 // Regression tests "Split the event registration set into producer vs. consumer sets"
 // Pending_event_registrations_ was split into a PROVIDER set (provider_mutex_) and a CONSUMER set
 // (consumer_mutex_). Each app is both provider and consumer, so both sets are populated, covering
-// register_event() (push + direct send), unregister_event() (erase), and resend_provided_event_registrations()
-// (resends only the provider set). A offers S1/ev1 + consumes S2/ev2; B offers S2/ev2 + consumes S1/ev1.
+// register_event() (push + direct send) and unregister_event() (erase).
+// A offers S1/ev1 + consumes S2/ev2; B offers S2/ev2 + consumes S1/ev1.
 struct test_pending_event_registration_split : public base_fake_socket_fixture {
     test_pending_event_registration_split() {
         use_configuration("multiple_client_one_process.json");
@@ -2059,16 +2138,6 @@ struct test_pending_event_registration_split : public base_fake_socket_fixture {
     app* rm_{};
     app* a_{};
     app* b_{};
-
-    // Builds a raw RESEND_PROVIDED_EVENTS command as the routing manager would send it, so it can be
-    // injected onto A's connection to drive resend_provided_event_registrations().
-    static std::vector<unsigned char> make_resend_provided_events_command(vsomeip::client_t _sender) {
-        return construct_basic_raw_command(protocol::id_e::RESEND_PROVIDED_EVENTS_ID,
-                                           static_cast<uint16_t>(0), // command version
-                                           _sender, // sender (routing manager)
-                                           static_cast<uint32_t>(sizeof(vsomeip::pending_remote_offer_id_t)), // payload size
-                                           static_cast<vsomeip::pending_remote_offer_id_t>(0x0000ABCD)); // pending remote offer id
-    }
 
     // Brings A into a state where it holds BOTH a provided event registration (ev1) and a
     // consumed event registration (ev2), each verified to work.
@@ -2156,31 +2225,7 @@ TEST_F(test_pending_event_registration_split, releasing_consumed_event_does_not_
             << "B stopped receiving provided S1 after A released its consumed ev2: " << b_->message_record_;
 }
 
-// Test 4 (resend path + observable erase):
-// A RESEND_PROVIDED_EVENTS command drives resend_provided_event_registrations(), which resends the
-// provided registration (ev1) as REGISTER_EVENT. After the offer stops the provider set is empty, so a
-// second resend emits nothing — proving both the resend and the provider-side erase read the split set.
-TEST_F(test_pending_event_registration_split, resend_provided_events_resends_only_the_provider_set) {
-    bring_up();
-
-    // Observe only what A sends to the routing manager from here on.
-    clear_command_record(a_name_, routingmanager_name_);
-    auto resend = make_resend_provided_events_command(rm_->get_client());
-    ASSERT_TRUE(inject_command_tcp(a_name_, routingmanager_name_, resend, socket_role::client));
-    EXPECT_TRUE(wait_for_command(a_name_, routingmanager_name_, protocol::id_e::REGISTER_EVENT_ID, socket_role::server))
-            << "A did not resend its provided event registration on RESEND_PROVIDED_EVENTS";
-
-    // Stop offering ev1 -> provided_event_registrations_ becomes empty.
-    a_->get_application()->stop_offer_event(s1_.service_, s1_.instance_, ev1_.event_id_);
-    clear_command_record(a_name_, routingmanager_name_);
-    auto resend_again = make_resend_provided_events_command(rm_->get_client());
-    ASSERT_TRUE(inject_command_tcp(a_name_, routingmanager_name_, resend_again, socket_role::client));
-    EXPECT_FALSE(wait_for_command(a_name_, routingmanager_name_, protocol::id_e::REGISTER_EVENT_ID, socket_role::server,
-                                  common::scaled_timeout(std::chrono::milliseconds(300))))
-            << "A resent a provided registration that had been stopped (provider-set erase failed)";
-}
-
-// Test 5 (same event in BOTH split sets — the CommonAPI "stub + proxy in one process" pattern):
+// Test 4 (same event in BOTH split sets — the CommonAPI "stub + proxy in one process" pattern):
 // A single app A offers ev1 (populating the PROVIDER set) and also subscribes to its OWN ev1
 // (populating the CONSUMER set), so the identical (service, instance, event) lives in both split sets
 // at once. An external consumer B subscribes to the same ev1. A single notification from A must reach
@@ -2218,21 +2263,6 @@ TEST_F(test_pending_event_registration_split, same_event_offered_and_consumed_by
             << "A did not receive its own offered+consumed ev1: " << a_->message_record_;
     EXPECT_TRUE(b_->message_record_.wait_for(notification_checker(s1_, ev1_.event_id_, s1_payload_)))
             << "B did not receive A's ev1: " << b_->message_record_;
-}
-TEST_F(test_pending_event_registration_split, resend_provided_events_from_non_router_is_ignored) {
-    /// RESEND_PROVIDED_EVENTS is a router-only command: when sent by a peer client it must be dropped
-
-    bring_up();
-
-    clear_command_record(a_name_, routingmanager_name_);
-    auto resend = make_resend_provided_events_command(b_->get_client());
-    ASSERT_TRUE(inject_command_tcp(b_name_, a_name_, resend, socket_role::server));
-    EXPECT_FALSE(wait_for_command(a_name_, routingmanager_name_, protocol::id_e::REGISTER_EVENT_ID, socket_role::server,
-                                  common::scaled_timeout(std::chrono::milliseconds(300))))
-            << "A resent its provided event registration on RESEND_PROVIDED_EVENTS from a non-router peer";
-    EXPECT_FALSE(wait_for_command(a_name_, routingmanager_name_, protocol::id_e::RESEND_PROVIDED_EVENTS_ID, socket_role::server,
-                                  common::scaled_timeout(std::chrono::milliseconds(300))))
-            << "A answered RESEND_PROVIDED_EVENTS from a non-router peer";
 }
 
 // A single app A that both offers and self-subscribes to ev1_, used to probe what notify()'s and

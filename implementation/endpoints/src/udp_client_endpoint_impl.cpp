@@ -169,6 +169,10 @@ void udp_client_endpoint_impl::start() {
 }
 
 void udp_client_endpoint_impl::restart(bool _force) {
+    if (sending_blocked_) {
+        VSOMEIP_INFO_P << "Not restarting stopped endpoint, remote: " << get_address_port_remote() << ", endpoint > " << this;
+        return;
+    }
     if (!_force && state_ == cei_state_e::CONNECTING) {
         return;
     }
@@ -211,14 +215,13 @@ void udp_client_endpoint_impl::send_queued(std::pair<message_buffer_ptr_t, uint3
     }
     // Send
     socket_->async_send(boost::asio::buffer(*_entry.first),
-                        std::bind(&udp_client_endpoint_base_impl::send_cbk, shared_from_this(), std::placeholders::_1,
-                                  std::placeholders::_2, _entry.first));
+                        [this, self = shared_from_this(), buffer = _entry.first](auto ec, auto size) { send_cbk(ec, size, buffer); });
 }
 
-void udp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, method_t _method,
+void udp_client_endpoint_impl::get_configured_times_from_endpoint(service_t _service, major_version_t _major, method_t _method,
                                                                   std::chrono::nanoseconds* _debouncing,
                                                                   std::chrono::nanoseconds* _maximum_retention) const {
-    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _method, _debouncing,
+    configuration_->get_configured_timing_requests(_service, remote_address_.to_string(), remote_port_, _major, _method, _debouncing,
                                                    _maximum_retention);
 }
 
@@ -268,6 +271,11 @@ void udp_client_endpoint_impl::receive_cbk(boost::system::error_code const& _err
                                            std::shared_ptr<message_buffer_t> _recv_buffer) {
     if (_error == boost::asio::error::operation_aborted) {
         // endpoint was stopped
+        return;
+    }
+    if (stop_mode_ != stop_mode_e::RUNNING) {
+        VSOMEIP_INFO_P << "Endpoint stopped, dropping " << _bytes << " received bytes, remote: " << get_address_port_remote()
+                       << ", endpoint > " << this;
         return;
     }
 
@@ -427,7 +435,7 @@ void udp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             update_last_departure();
 
             if (queue_.empty()) {
-                is_sending_ = false;
+                on_queue_drained_unlocked();
             } else {
                 auto its_entry = get_front();
                 if (its_entry.first) {
@@ -436,6 +444,18 @@ void udp_client_endpoint_impl::send_cbk(boost::system::error_code const& _error,
             }
         }
         return;
+    }
+
+    bool its_drain_aborted(false);
+    {
+        std::scoped_lock its_lock(mutex_);
+        its_drain_aborted = abort_drain_unlocked();
+    }
+    if (its_drain_aborted) {
+        VSOMEIP_WARNING_P << "Send error while draining stopped endpoint (" << _error.value() << "): " << _error.message()
+                          << ", remote: " << get_remote_information() << ", endpoint > " << this;
+        is_sending_ = false;
+        close_socket(false, true);
     } else if (_error == boost::asio::error::broken_pipe) {
         bool stopping(false);
         {

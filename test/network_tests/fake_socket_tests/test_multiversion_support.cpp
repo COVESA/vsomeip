@@ -433,6 +433,30 @@ TEST_F(test_multiversion_support_single_ecu, when_v1_and_v2_are_reofferd_both_in
     EXPECT_TRUE(gate_v2->wait_for_blocked());
 }
 
+TEST_F(test_multiversion_support_single_ecu, request_to_each_major_is_routed_to_the_matching_local_provider) {
+    start_apps();
+
+    vsomeip::method_t const method{0x1111};
+    request const request_v1{interface_v1_.instance_, method, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    request const request_v2{interface_v2_.instance_, method, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    std::vector<unsigned char> const payload_v1{0x11};
+    std::vector<unsigned char> const payload_v2{0x22};
+    server_v1_->answer_request(request_v1, [payload_v1] { return payload_v1; });
+    server_v2_->answer_request(request_v2, [payload_v2] { return payload_v2; });
+
+    server_v1_->offer(interface_v1_.instance_);
+    server_v2_->offer(interface_v2_.instance_);
+    client_v1_->request_service(interface_v1_.instance_);
+    client_v2_->request_service(interface_v2_.instance_);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
+    ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
+
+    client_v1_->send_request(request_v1);
+    client_v2_->send_request(request_v2);
+    EXPECT_TRUE(client_v1_->wait_for_messages({payload_v1}));
+    EXPECT_TRUE(client_v2_->wait_for_messages({payload_v2}));
+}
+
 /**
  * Three-ECU topology isolating the *consuming* ECU's ability to independently track two
  * remote offers of the same (service, instance) discovered from two different hosts:
@@ -477,14 +501,13 @@ struct test_multiversion_support_aggregate_consumption : public multiversion_fix
     // provider_v1_ecu_/provider_v2_ecu_ each offer only their own major -- reusing the
     // client-only boardnet::ecu_one_config/ecu_two_config bases (stripped of the unrelated
     // service_3344 baked into ecu_two_config) purely for their distinct unicast IP/router
-    // name/network; consumer_ecu_ never offers anything.
+    // name/network; consumer_ecu_ offers nothing remotely.
     //
     // Each ECU gets its own diagnosis address so their auto-assigned client ids don't collide --
     // utility::request_client_id() reads diagnosis/mask fresh from _config per call (no longer
     // function-local-static-cached), so this now gives each ECU its own non-overlapping range.
     ecu_setup provider_v1_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_v1_}), *socket_manager_};
     ecu_setup provider_v2_ecu_{"provider_v2", ecu_config{boardnet::ecu_two_config}.add_interface({interface_v2_}), *socket_manager_};
-    // consumer_ecu_ never offers anything.
     ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
 
     app* provider_v1_;
@@ -690,7 +713,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v1_provider_ecu
     client_v1_->availability_record_.clear();
     client_v2_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     // note we are using ttl expiry here to ensure the path in which a STOP_OFFER had not been send out.
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::unavailable(interface_v1_.instance_),
@@ -722,7 +745,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v2_provider_ecu
     client_v1_->availability_record_.clear();
     client_v2_->availability_record_.clear();
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -765,7 +788,7 @@ TEST_F(test_multiversion_support_aggregate_consumption,
     // before we get to probe it below.
     gate->block_at(someip_gate::sd_predicate{[](auto const&) { return true; }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::unavailable(interface_v1_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -812,7 +835,7 @@ TEST_F(test_multiversion_support_aggregate_consumption,
     // before we get to probe it below.
     gate->block_at(someip_gate::sd_predicate{[](auto const&) { return true; }});
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::unavailable(interface_v2_.instance_),
                                                                common::scaled_timeout(std::chrono::seconds(30))));
@@ -1007,7 +1030,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v2_provider_ecu
         return seen_after->has_v1_ || seen_after->has_v2_;
     }});
 
-    ASSERT_TRUE(provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v2_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_TRUE(seen_after->has_v2_);
@@ -1058,7 +1081,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, bringing_v1_provider_ecu
         return seen_after->has_v1_ || seen_after->has_v2_;
     }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_TRUE(seen_after->has_v1_);
@@ -1087,7 +1110,7 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_still_
         return false;
     }});
 
-    ASSERT_TRUE(provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_v1_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
 
     EXPECT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(5))))
             << "consumer never re-sent a FindService after v1's TTL expired -- the ANY_MAJOR-keyed request's "
@@ -1463,8 +1486,6 @@ TEST_F(test_multiversion_support_aggregate_consumption, releasing_the_only_reque
 }
 
 TEST_F(test_multiversion_support_aggregate_consumption, releasing_an_undiscovered_any_major_request_stops_find_service_after_resume) {
-    GTEST_SKIP() << "Requires another sensor mechanism, as it is not guaranteed that the release is processed by the router, before the "
-                    "suspend,resume cycle finishes";
     // With repetitions_max_ == 0, request_service() sends exactly ONE FindService per SD start
     // cycle -- this isolates the resume-triggered (second) burst from any natural repetition-phase
     // traffic belonging to the original, immediately-released request.
@@ -1477,44 +1498,42 @@ TEST_F(test_multiversion_support_aggregate_consumption, releasing_an_undiscovere
     service_instance const any_major{
             .service_ = interface_v1_.instance_.service_, .instance_ = interface_v1_.instance_.instance_, .major_ = ANY_MAJOR};
 
-    // Wait for the router to have actually received (and, on the same read, processed) both the
-    // request and the release before touching routing state: both are asynchronous IPC commands
-    // from client_any_'s own thread, while set_routing_state() below runs synchronously on THIS
-    // thread, independent of the router's IPC processing -- without this, request/release could
-    // still be in flight when suspend/resume runs, making the scenario non-deterministic.
     client_any_->request_service(any_major);
-    ASSERT_TRUE(wait_for_command("client_any", consumer_ecu_.router_name_, protocol::id_e::REQUEST_SERVICE_ID, socket_role::server));
-
     client_any_->release_service(any_major);
-    ASSERT_TRUE(wait_for_command("client_any", consumer_ecu_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    // Answered only after the router processed the release (commands run in order); not local, so SD finds it as well.
+    service_instance const barrier{.service_ = 0x2000, .instance_ = 0x1, .major_ = 0x1, .minor_ = 0x0};
+    client_v2_->offer(barrier);
+    client_any_->request_service(barrier);
+    ASSERT_TRUE(client_any_->availability_record_.wait_for_any(service_availability::available(barrier)))
+            << client_any_->availability_record_;
 
-    // Only now arm the gate for the resume-triggered FindService -- the original request's own,
-    // legitimate initial FindService (sent while processing the REQUEST_SERVICE command above) is
-    // irrelevant and must not be mistaken for the bug under test.
-    gate->block_at(someip_gate::sd_predicate{[service = any_major.service_, instance = any_major.instance_](auto const& msg) {
+    // Suspend stops the find debounce timer, so the gate only sees what the resume sends.
+    consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
+
+    // The resume resends every requested_ entry in one SD message. barrier is still requested, so its FindService proves
+    // that this message was sent, and an entry left behind for any_major would be part of it.
+    auto any_major_found = std::make_shared<std::atomic<bool>>(false);
+    gate->block_at(someip_gate::sd_predicate{[any_major_found, any_major, barrier](auto const& msg) {
+        bool barrier_found{false};
         for (auto const& e : msg->get_entries()) {
-            if (e->get_type() == sd::entry_type_e::FIND_SERVICE && e->get_service() == service && e->get_instance() == instance) {
-                return true;
+            if (e->get_type() != sd::entry_type_e::FIND_SERVICE) {
+                continue;
+            }
+            if (e->get_service() == any_major.service_ && e->get_instance() == any_major.instance_) {
+                *any_major_found = true;
+            }
+            if (e->get_service() == barrier.service_ && e->get_instance() == barrier.instance_) {
+                barrier_found = true;
             }
         }
-        return false;
+        return barrier_found;
     }});
 
-    // Trigger the suspend -> resume cycle that resets every SD requested_ entry's sent_counter to
-    // 0. routing_manager_impl::set_routing_state() runs each transition synchronously (including
-    // flushing SD sends on suspend) before returning, so back-to-back calls are safe here.
-    consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
 
-    // Correct behavior: release_service() erased the ANY_MAJOR-keyed SD requested_ entry, so
-    // resume's sent_counter reset loop has nothing to find for this (service, instance), and no
-    // FindService is ever emitted. Currently: find_services() returned empty (nothing was ever
-    // offered), the per-major teardown loop never ran, discovery_->release_service() was never
-    // called, and the orphaned ANY_MAJOR entry gets its counter reset and re-fires on resume.
-    EXPECT_FALSE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(3))))
-            << "a FindService was observed after resume for a service that was requested then "
-               "released before ever being offered -- its SD requested_ entry was never erased -- "
-               "see review finding 6";
+    ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30)))) << "no FindService was sent after resume";
+    EXPECT_FALSE(any_major_found->load())
+            << "a FindService was sent after resume for a service that was requested and released before it was ever offered";
 }
 // Ensure that a FIND_OFFER is only dispatched for explicit requests, i.e. if a client requests
 // v2 and another ANY_MAJOR both requests should be dispatched, but if v2 is dropped only the
@@ -1552,7 +1571,12 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_does_n
     ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     gate->block(false);
     client_v1_->release_service(interface_v1_.instance_);
-    ASSERT_TRUE(wait_for_command(client_v1_name_, consumer_ecu_.router_name_, protocol::id_e::RELEASE_SERVICE_ID, socket_role::server));
+    // Answered only after the router processed the release (commands run in order).
+    service_instance const barrier{.service_ = 0x2000, .instance_ = 0x1, .major_ = 0x1, .minor_ = 0x0};
+    client_v2_->offer(barrier);
+    client_v1_->request_service(barrier);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_any(service_availability::available(barrier)))
+            << client_v1_->availability_record_;
 
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_SUSPENDED);
 
@@ -1564,13 +1588,13 @@ TEST_F(test_multiversion_support_aggregate_consumption, any_major_request_does_n
                 seen_after_resume->has_any_ = e->get_major_version() == ANY_MAJOR || seen_after_resume->has_any_.load();
             }
         }
-        return seen_after_resume->has_v1_ && seen_after_resume->has_any_;
+        return seen_after_resume->has_any_.load();
     }});
 
     consumer_ecu_.router_->set_routing_state(vsomeip::routing_state_e::RS_RESUMED);
 
-    EXPECT_FALSE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::milliseconds(100))));
-    EXPECT_TRUE(seen_after_resume->has_any_.load());
+    // The resume resends every requested_ entry in one SD message, so an entry left behind for v1 would come with ANY_MAJOR.
+    ASSERT_TRUE(gate->wait_for_blocked(common::scaled_timeout(std::chrono::seconds(30))));
     EXPECT_FALSE(seen_after_resume->has_v1_.load());
 }
 
@@ -2295,7 +2319,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_and_v2_are_offered_after
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2308,7 +2332,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_and_v2_are_offered_after
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
     EXPECT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
 }
@@ -2320,7 +2344,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_are_offered_after_routin
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2335,7 +2359,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v1_are_offered_after_routin
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
     EXPECT_FALSE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_),
                                                                 std::chrono::milliseconds(100)));
@@ -2348,7 +2372,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v2_are_offered_after_routin
     auto* lcv1 = provider_ecu_.apps_[local_client_v1_name_];
     auto* lcv2 = provider_ecu_.apps_[local_client_v2_name_];
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::DOWN);
     provider_v1_->offer(interface_v1_.instance_);
     provider_v2_->offer(interface_v2_.instance_);
 
@@ -2363,7 +2387,7 @@ TEST_F(test_multiversion_support_aggregate_offering, v2_are_offered_after_routin
     // since the local clients are informed the remote offering was already stashed (whitebox knowledge of the offering order in
     // routing_manager_impl)
 
-    ASSERT_TRUE(provider_ecu_.set_routing(fake_netlink_connector::state_e::UP));
+    provider_ecu_.set_routing(fake_netlink_connector::state_e::UP);
     EXPECT_TRUE(client_v2_->availability_record_.wait_for_last(service_availability::available(interface_v2_.instance_)));
     EXPECT_FALSE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_),
                                                                 std::chrono::milliseconds(100)));
@@ -2742,7 +2766,7 @@ TEST_F(test_multiversion_support_aggregate_events, a_failed_connect_to_one_major
     provider_v2_->send_event(field_v2_, payload_v2_);
     ASSERT_TRUE(client_v2_->message_record_.wait_for_any(notification(interface_v2_.instance_, payload_v2_)));
 
-    report_on_connect(provider_v1_ecu_.router_name_ + "_auxiliary_context_", {boost::asio::error::connection_refused});
+    report_on_connect(provider_v1_ecu_.router_name_ + "_auxiliary_context", {boost::asio::error::connection_refused});
     client_v1_->request_service(interface_v1_.instance_);
     ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
 
@@ -3197,18 +3221,8 @@ TEST_F(test_multiversion_support_exclusive_events, an_exclusive_event_is_consuma
 // One provider, one consumer that requests without naming a major (so its events land in the
 // ANY_MAJOR bucket). Two fields share an eventgroup; the consumer subscribes to the group with
 // ANY_EVENT but only ever registers field_a_, so a notification for field_b_ arrives for an event
-// the host does not know -- deliver_notification()'s caching branch, gated by
-// has_subscribed_eventgroup().
-struct test_multiversion_any_major_requester : public multiversion_fixture {
-    void start_apps() {
-        start({{provider_ecu_, {provider_name_}}, {consumer_ecu_, {client_name_}}});
-
-        provider_ = get(provider_ecu_, provider_name_);
-        client_ = get(consumer_ecu_, client_name_);
-
-        await_registered({provider_, client_});
-    }
-
+// the consumer does not know. The derived fixtures decide where the provider lives.
+struct any_major_requester_base : public multiversion_fixture {
     std::string const provider_name_{"provider_v1"};
     std::string const client_name_{"client_v1"};
 
@@ -3228,11 +3242,40 @@ struct test_multiversion_any_major_requester : public multiversion_fixture {
         return message_checker{std::nullopt, std::nullopt, _event, vsomeip::message_type_e::MT_NOTIFICATION, _payload};
     }
 
+    app* provider_{nullptr};
+    app* client_{nullptr};
+};
+
+// Provider on another ECU: the notification for field_b_ stops at the consumer router --
+// deliver_notification()'s caching branch, gated by has_subscribed_eventgroup().
+struct test_multiversion_any_major_requester : public any_major_requester_base {
+    void start_apps() {
+        start({{provider_ecu_, {provider_name_}}, {consumer_ecu_, {client_name_}}});
+
+        provider_ = get(provider_ecu_, provider_name_);
+        client_ = get(consumer_ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
     ecu_setup provider_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
     ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
+};
 
-    app* provider_;
-    app* client_;
+// Provider on the client's ECU: the provider sends the notification for field_b_ straight to the
+// client, so it is routing_manager_client::cache_event_payload that meets the unknown event. It
+// registers a placeholder without eventgroups, which no subscription matches ~> NOT_REGISTERED.
+struct test_multiversion_any_major_requester_local_provider : public any_major_requester_base {
+    void start_apps() {
+        start({{ecu_, {provider_name_, client_name_}}});
+
+        provider_ = get(ecu_, provider_name_);
+        client_ = get(ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
+    ecu_setup ecu_{"single-ecu", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
 };
 
 TEST_F(test_multiversion_any_major_requester, unregistered_event_is_cached_for_an_any_major_requester) {
@@ -3261,5 +3304,172 @@ TEST_F(test_multiversion_any_major_requester, unregistered_event_is_cached_for_a
     EXPECT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_),
                                                       common::scaled_timeout(std::chrono::milliseconds(250))))
             << client_->message_record_;
+}
+
+TEST_F(test_multiversion_any_major_requester_local_provider, unregistered_event_from_a_local_provider_is_dropped_by_the_client) {
+    start_apps();
+
+    provider_->offer(interface_);
+
+    client_->get_application()->request_service(0x1000, 0x1);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_.instance_)));
+
+    // Registers only field_a_, subscribes the whole eventgroup (ANY_EVENT).
+    client_->subscribe_eventgroup_field(field_a_);
+    ASSERT_TRUE(client_->subscription_record_.wait_for_last(event_subscription::successfully_subscribed_to(field_a_)));
+
+    // field_b_ is unknown to the client at this point.
+    provider_->send_event(field_b_, payload_b_);
+    ASSERT_FALSE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_), std::chrono::milliseconds(250)))
+            << "a notification for an unregistered event was delivered" << client_->message_record_;
+
+    // Once registered, field_b_ is delivered. The value comes from the provider's initial field
+    // notification on subscribe, not from the client's cache: the placeholder never marks the
+    // initial notification as received, so subscribe() has nothing to replay.
+    client_->get_application()->request_event(0x1000, 0x1, event_b_, {shared_group_}, vsomeip::event_type_e::ET_FIELD, reliable_);
+    client_->get_application()->subscribe(0x1000, 0x1, shared_group_, 0x1, event_b_);
+
+    EXPECT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_),
+                                                      common::scaled_timeout(std::chrono::milliseconds(250))))
+            << client_->message_record_;
+}
+
+// One provider, one consumer, with a gate on the consumer router -> client connection so a
+// notification can be held in flight. Notifications for an eventgroup the client is not subscribed
+// to must not be delivered.
+struct test_multiversion_unsubscribed_eventgroup : public multiversion_fixture {
+    void start_apps() {
+        provider_ecu_.add_app(provider_name_);
+        consumer_ecu_.add_app(client_name_);
+        provider_ecu_.prepare();
+        consumer_ecu_.prepare();
+        ASSERT_TRUE(setup_data_pipe(client_name_, consumer_ecu_.router_name_, socket_role::client, r2c_gate_->get_data_pipe()));
+        provider_ecu_.start_apps();
+        consumer_ecu_.start_apps();
+
+        provider_ = get(provider_ecu_, provider_name_);
+        client_ = get(consumer_ecu_, client_name_);
+
+        await_registered({provider_, client_});
+    }
+
+    std::string const provider_name_{"provider_v1"};
+    std::string const client_name_{"client_v1"};
+
+    static constexpr vsomeip::event_t event_a_{0x8001};
+    static constexpr vsomeip::event_t event_b_{0x8002};
+    static constexpr vsomeip::eventgroup_t group_one_{0x0001};
+    static constexpr vsomeip::eventgroup_t group_two_{0x0002};
+    static constexpr auto reliable_{vsomeip::reliability_type_e::RT_RELIABLE};
+
+    interface interface_{si(0x1), {}, {event_spec{event_a_, {group_one_}, reliable_}, event_spec{event_b_, {group_two_}, reliable_}}};
+
+    event_ids field_a_{interface_.instance_, event_a_, group_one_};
+    event_ids field_b_{interface_.instance_, event_b_, group_two_};
+
+    std::vector<unsigned char> const payload_a_{0xaa};
+    std::vector<unsigned char> const payload_b_{0xbb};
+
+    std::shared_ptr<command_gate> r2c_gate_ = command_gate::create("r2c");
+
+    message_checker notification(vsomeip::event_t _event, std::vector<unsigned char> const& _payload) const {
+        return message_checker{std::nullopt, std::nullopt, _event, vsomeip::message_type_e::MT_NOTIFICATION, _payload};
+    }
+
+    ecu_setup provider_ecu_{"provider_v1", ecu_config{boardnet::ecu_one_config}.add_interface({interface_}), *socket_manager_};
+    ecu_setup consumer_ecu_{"consumer", boardnet::ecu_three_config, *socket_manager_};
+
+    app* provider_;
+    app* client_;
+};
+
+// Exercises routing_manager_client's own check (cache_event_payload -> NOT_SUBSCRIBED): the router
+// forwards event_a_ while group_one_ is subscribed, the gate holds it, and the client unsubscribes
+// group_one_ before it lands. The ANY_EVENT entry still holds the group_two_ subscription, which
+// event_a_ is not part of, so the client must drop it.
+TEST_F(test_multiversion_unsubscribed_eventgroup, notification_in_flight_across_an_unsubscribe_is_dropped) {
+    start_apps();
+
+    provider_->offer(interface_);
+
+    client_->request_service(interface_.instance_);
+    ASSERT_TRUE(client_->availability_record_.wait_for_last(service_availability::available(interface_.instance_)));
+
+    client_->subscribe_eventgroup_event(field_a_);
+    client_->subscribe_eventgroup_event(field_b_);
+    ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(field_a_)));
+    ASSERT_TRUE(client_->subscription_record_.wait_for_any(event_subscription::successfully_subscribed_to(field_b_)));
+
+    // Hold the first notification the router forwards to the client.
+    r2c_gate_->block_at(protocol::id_e::SEND_ID);
+    provider_->send_event(field_a_, payload_a_);
+    ASSERT_TRUE(r2c_gate_->wait_for_blocked()) << "event_a_ never reached the router -> client connection";
+
+    // Not app::unsubscribe_eventgroup: that also releases event_a_, which would make it unregistered.
+    client_->get_application()->unsubscribe(field_a_.si_.service_, field_a_.si_.instance_, group_one_, ANY_EVENT);
+
+    // Queued behind event_a_ on the same connection: once it is delivered, event_a_ was processed.
+    provider_->send_event(field_b_, payload_b_);
+    r2c_gate_->block(false);
+
+    ASSERT_TRUE(client_->message_record_.wait_for_any(notification(event_b_, payload_b_))) << client_->message_record_;
+    EXPECT_FALSE(client_->message_record_.wait_for_any(notification(event_a_, payload_a_), std::chrono::milliseconds(0)))
+            << "a notification held across the unsubscribe was delivered" << client_->message_record_;
+}
+
+/// Major 0 (DEFAULT_MAJOR) offered remotely, major 1 of the same instance offered locally.
+struct test_multiversion_default_major_routing : public multiversion_fixture {
+    void start_apps() {
+        start({{remote_ecu_, {provider_v0_name_}}, {local_ecu_, {provider_v1_name_, client_v1_name_, client_v0_name_}}});
+
+        provider_v0_ = get(remote_ecu_, provider_v0_name_);
+        provider_v1_ = get(local_ecu_, provider_v1_name_);
+        client_v1_ = get(local_ecu_, client_v1_name_);
+        client_v0_ = get(local_ecu_, client_v0_name_);
+
+        await_registered({provider_v0_, provider_v1_, client_v1_, client_v0_});
+    }
+
+    std::string const provider_v0_name_{"provider_v0"};
+    std::string const provider_v1_name_{"provider_v1"};
+    std::string const client_v1_name_{"client_v1"};
+    std::string const client_v0_name_{"client_v0"};
+
+    interface interface_v0_{si(0x0), {}, {event_spec{0x8000, {0x8000}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+    interface interface_v1_{si(0x1), {}, {event_spec{0x8001, {0x8001}, vsomeip::reliability_type_e::RT_RELIABLE}}};
+
+    vsomeip::method_t const method_{0x1111};
+    request request_v0_{interface_v0_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false, {}};
+    request request_v1_{interface_v1_.instance_, method_, vsomeip::message_type_e::MT_REQUEST, false, {}};
+
+    ecu_setup remote_ecu_{"remote_v0", ecu_config{boardnet::ecu_one_config}.add_interface({interface_v0_}), *socket_manager_};
+    ecu_setup local_ecu_{"local_v1", ecu_config{boardnet::ecu_two_config}.add_interface({interface_v1_}), *socket_manager_};
+
+    app* provider_v0_;
+    app* provider_v1_;
+    app* client_v1_;
+    app* client_v0_;
+};
+
+/// DEFAULT_MAJOR in a request header is a concrete major: it must reach the remote v0 provider,
+/// not the local v1 one.
+TEST_F(test_multiversion_default_major_routing, request_for_major_0_reaches_the_remote_provider_despite_local_v1) {
+    start_apps();
+
+    std::vector<unsigned char> const payload_v0{0x00};
+    std::vector<unsigned char> const payload_v1{0x01};
+    provider_v0_->answer_request(request_v0_, [payload_v0] { return payload_v0; });
+    provider_v1_->answer_request(request_v1_, [payload_v1] { return payload_v1; });
+
+    provider_v0_->offer(interface_v0_.instance_);
+    provider_v1_->offer(interface_v1_.instance_);
+
+    client_v1_->request_service(interface_v1_.instance_);
+    ASSERT_TRUE(client_v1_->availability_record_.wait_for_last(service_availability::available(interface_v1_.instance_)));
+    client_v0_->request_service(interface_v0_.instance_);
+    ASSERT_TRUE(client_v0_->availability_record_.wait_for_last(service_availability::available(interface_v0_.instance_)));
+
+    client_v0_->send_request(request_v0_);
+    EXPECT_TRUE(client_v0_->wait_for_messages({payload_v0}));
 }
 }

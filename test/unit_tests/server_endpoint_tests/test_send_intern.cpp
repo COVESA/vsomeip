@@ -15,113 +15,14 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/udp.hpp>
 
-#include "../../../implementation/endpoints/include/server_endpoint_impl.hpp"
-#include "../../../implementation/endpoints/include/endpoint_definition.hpp"
-#include "../../../implementation/service_discovery/include/defines.hpp"
+#include "fake_server_endpoint.hpp"
 
 using namespace vsomeip_v3;
 
 using ::testing::_;
-using ::testing::DoAll;
 using ::testing::NiceMock;
-using ::testing::SetArgPointee;
 
 namespace {
-
-using target_data_iterator_type = server_endpoint_impl<boost::asio::ip::udp>::target_data_iterator_type;
-
-// Mimics the production send_queued() behavior closely enough for the tests:
-// drains whatever ended up in the target's queue (optionally handing the
-// single buffer it contained back to the caller) and resets queue_size_.
-bool drain_queue(const target_data_iterator_type _it, message_buffer_ptr_t* _captured_buffer = nullptr) {
-    auto& its_queue = _it->second.queue_;
-    if (_captured_buffer != nullptr && !its_queue.empty()) {
-        *_captured_buffer = its_queue.front().first;
-    }
-    while (!its_queue.empty()) {
-        its_queue.pop_front();
-    }
-    _it->second.queue_size_ = 0;
-    return false;
-}
-
-class fake_server_endpoint : public server_endpoint_impl<boost::asio::ip::udp> {
-public:
-    explicit fake_server_endpoint(boost::asio::io_context& _io) :
-        server_endpoint_impl<boost::asio::ip::udp>(nullptr, nullptr, _io, nullptr) {
-        queue_limit_ = QUEUE_SIZE_UNLIMITED;
-        max_message_size_ = VSOMEIP_MAX_UDP_MESSAGE_SIZE;
-
-        // Defaults so that tests which don't care about a particular
-        // (service, method) pair - or about send_queued() at all - still get
-        // sane behavior without having to set up their own actions.
-        ON_CALL(*this, get_configured_times_from_endpoint(_, _, _, _))
-                .WillByDefault(
-                        DoAll(SetArgPointee<2>(std::chrono::nanoseconds::zero()), SetArgPointee<3>(std::chrono::nanoseconds::zero())));
-        ON_CALL(*this, send_queued(_)).WillByDefault([](const target_data_iterator_type _it) { return drain_queue(_it); });
-    }
-
-    using server_endpoint_impl<boost::asio::ip::udp>::send_intern;
-    using server_endpoint_impl<boost::asio::ip::udp>::targets_;
-
-    // Configures the debounce/retention values get_configured_times_from_endpoint()
-    // reports for a given (service, method), the same way the real
-    // configuration lookup would. Kept as a thin helper over ON_CALL so that
-    // test bodies don't need to know about gmock actions/matchers.
-    void set_configured_times(service_t _service, method_t _method, std::chrono::nanoseconds _debouncing,
-                              std::chrono::nanoseconds _retention) {
-        ON_CALL(*this, get_configured_times_from_endpoint(_service, _method, _, _))
-                .WillByDefault(DoAll(SetArgPointee<2>(_debouncing), SetArgPointee<3>(_retention)));
-    }
-
-    void set_max_message_size(uint32_t _size) { max_message_size_ = _size; }
-
-    void set_queue_limit(configuration::endpoint_queue_limit_t _limit) { queue_limit_ = _limit; }
-
-    void init(const endpoint_type&, boost::system::error_code&) override { }
-
-    MOCK_METHOD(bool, send_queued, (const target_data_iterator_type), (override));
-    MOCK_METHOD(void, get_configured_times_from_endpoint, (service_t, method_t, std::chrono::nanoseconds*, std::chrono::nanoseconds*),
-                (const, override));
-
-    bool get_default_target(service_t, endpoint_type&) const override { return false; }
-    void print_status() override { }
-    bool is_reliable() const override { return false; }
-    uint16_t get_local_port() const override { return 30509; }
-
-    void start() override { }
-    void receive() override { }
-    bool is_local() const override { return false; }
-    bool send_to(const std::shared_ptr<endpoint_definition>, const byte_t*, uint32_t) override { return true; }
-    bool send_error(const std::shared_ptr<endpoint_definition>, const byte_t*, uint32_t) override { return true; }
-
-private:
-    std::string get_remote_information(const target_data_iterator_type) const override { return "test"; }
-    std::string get_remote_information(const endpoint_type&) const override { return "test"; }
-    bool tp_segmentation_enabled(service_instance_t, method_t) const override { return false; }
-};
-
-message_buffer_t make_message(service_t _service, method_t _method, session_t _session = 0x0001) {
-    message_buffer_t its_message{
-            static_cast<byte_t>((_service >> 8) & 0xFF),
-            static_cast<byte_t>(_service & 0xFF),
-            static_cast<byte_t>((_method >> 8) & 0xFF),
-            static_cast<byte_t>(_method & 0xFF),
-            0x00,
-            0x00,
-            0x00,
-            0x08,
-            0x00,
-            0x00,
-            static_cast<byte_t>((_session >> 8) & 0xFF),
-            static_cast<byte_t>(_session & 0xFF),
-            0x01,
-            0x01,
-            0x00,
-            0x00,
-    };
-    return its_message;
-}
 
 struct send_intern_test : public ::testing::Test {
     boost::asio::io_context io_;
@@ -160,7 +61,7 @@ TEST_F(send_intern_test, sd_message_takes_fast_path_and_skips_config_lookup) {
     // Even if debounce/retention is configured for the SD identifier,
     // it must never be looked up nor honored for SD messages.
     endpoint_->set_configured_times(VSOMEIP_SD_SERVICE, VSOMEIP_SD_METHOD, std::chrono::seconds(5), std::chrono::seconds(5));
-    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(_, _, _, _)).Times(0);
+    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(_, _, _, _, _)).Times(0);
 
     message_buffer_ptr_t its_sent_buffer;
     EXPECT_CALL(*endpoint_, send_queued(_)).Times(1).WillOnce([&its_sent_buffer](const target_data_iterator_type _it) {
@@ -177,6 +78,16 @@ TEST_F(send_intern_test, sd_message_takes_fast_path_and_skips_config_lookup) {
     ASSERT_NE(it, endpoint_->targets_.end());
     EXPECT_TRUE(it->second.train_->passengers_.empty());
     EXPECT_TRUE(it->second.train_->buffer_->empty());
+}
+
+TEST_F(send_intern_test, configured_times_are_looked_up_for_the_major_version_of_the_message) {
+    // The interface version of the message, not a fixed one, selects the major version whose
+    // debounce/retention times apply
+    auto its_message = make_message(0x1234, 0x5678);
+    its_message[VSOMEIP_INTERFACE_VERSION_POS] = 0x02;
+    EXPECT_CALL(*endpoint_, get_configured_times_from_endpoint(service_t{0x1234}, major_version_t{0x02}, method_t{0x5678}, _, _)).Times(1);
+
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_message.data(), static_cast<uint32_t>(its_message.size())));
 }
 
 TEST_F(send_intern_test, non_zero_debounce_joins_train_instead_of_departing_immediately) {
@@ -246,6 +157,28 @@ TEST_F(send_intern_test, repeating_same_identifier_forces_previous_train_to_depa
 
     EXPECT_EQ(1u, it->second.train_->passengers_.size());
     EXPECT_EQ(its_second.size(), it->second.train_->buffer_->size());
+}
+
+TEST_F(send_intern_test, same_identifier_of_two_major_versions_coalesces_into_the_same_train) {
+    using namespace std::chrono_literals;
+    endpoint_->set_configured_times(0x1111, 0x0001, 0ns, 100ms);
+
+    // The same (service, method) of two major versions are two different messages: unlike a repeat
+    // within one major version, the second one joins the train of the first.
+    EXPECT_CALL(*endpoint_, send_queued(_)).Times(0);
+
+    const auto its_first = make_message(0x1111, 0x0001, 0x0001);
+    auto its_second = make_message(0x1111, 0x0001, 0x0002);
+    its_second[VSOMEIP_INTERFACE_VERSION_POS] = 0x02;
+
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_first.data(), static_cast<uint32_t>(its_first.size())));
+    ASSERT_TRUE(endpoint_->send_intern(target_, its_second.data(), static_cast<uint32_t>(its_second.size())));
+
+    auto it = endpoint_->targets_.find(target_);
+    ASSERT_NE(it, endpoint_->targets_.end());
+    EXPECT_TRUE(it->second.dispatched_trains_.empty());
+    EXPECT_EQ(2u, it->second.train_->passengers_.size());
+    EXPECT_EQ(its_first.size() + its_second.size(), it->second.train_->buffer_->size());
 }
 
 TEST_F(send_intern_test, full_train_buffer_forces_departure_of_distinct_identifier) {

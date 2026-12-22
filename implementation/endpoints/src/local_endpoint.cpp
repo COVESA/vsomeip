@@ -219,11 +219,10 @@ bool local_endpoint::send(T const& _in, [[maybe_unused]] std::shared_ptr<trace::
     if constexpr (std::is_same_v<T, protocol::send_command_data>) {
         if (_tc) {
             trace::header its_header;
-            if (its_header.prepare(this, true, _in.payload_.auxiliary_header_.instance_)) {
-                uint32_t offset = protocol::wire_size(_in.header_) + protocol::ipc_message_header::wire_size_;
-                if (offset < wire_size) {
-                    _tc->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, send_queue_.data() + former_size + offset, wire_size - offset);
-                }
+            its_header.prepare(*this, own_, _in.payload_.auxiliary_header_.instance_);
+            uint32_t offset = protocol::wire_size(_in.header_) + protocol::ipc_message_header::wire_size_;
+            if (offset < wire_size) {
+                _tc->trace(its_header.data_, VSOMEIP_TRACE_HEADER_SIZE, send_queue_.data() + former_size + offset, wire_size - offset);
             }
         }
     }
@@ -417,15 +416,6 @@ void local_endpoint::connect_cbk(boost::system::error_code const& _ec) {
     if (!_ec) {
         if (peer_data_.id_ == VSOMEIP_ROUTING_CLIENT) {
             set_state_unlocked(state_e::CONNECTED);
-            if (!assignment_timebox_) {
-                assignment_timebox_ = timer::create(io_, std::chrono::seconds(3), [weak_self = weak_from_this()] {
-                    if (auto self = weak_self.lock(); self) {
-                        self->assignment_timeout();
-                    }
-                    return false;
-                });
-            }
-            assignment_timebox_->start();
         } else {
             if (!is_allowed()) {
                 escalate_internal(lock);
@@ -550,61 +540,22 @@ void local_endpoint::send_cbk(boost::system::error_code const& _ec, [[maybe_unus
     }
 
     // avoid checking every incoming messages, if a client id was already received
-    if (own_ == VSOMEIP_CLIENT_UNSET) {
-        while (receive_buffer_->next_message(result)) {
-            protocol::command_header cmd_header{};
-            auto const header_bytes = protocol::deserialize(cmd_header, result.message_data_, result.message_size_);
-            if (!header_bytes) {
-                VSOMEIP_ERROR_P << "Received parsing error, socket > " << status_unlock();
-            } else {
-                if (cmd_header.id_ == protocol::id_e::ASSIGN_CLIENT_ACK_ID) {
-                    if (client_t its_client;
-                        protocol::deserialize(its_client, result.message_data_ + header_bytes, result.message_size_ - header_bytes)) {
-                        own_ = its_client;
-                        if (assignment_timebox_) {
-                            assignment_timebox_->stop();
-                        }
-                    } else {
-                        VSOMEIP_ERROR_P << "Received parsing error for ASSIGN_CLIENT_ACK, memory dump: "
-                                        << utility::dump(result.message_data_, result.message_size_) << ", socket > " << status_unlock();
-                    }
-                }
-            }
-            dispatching_ = true;
-            _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
-            routing->on_message(result.message_data_, result.message_size_, peer_data_);
-            _lock.lock(); // because next_message changes internal state -> lock
-            dispatching_ = false;
-            if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
-                cleanup_handler_t its_handler = std::move(cleanup_handler_);
-                bool const its_due_to_error = pending_cleanup_due_to_error_.value();
-                pending_cleanup_due_to_error_.reset();
-                _lock.unlock();
-                its_handler(its_due_to_error);
-                _lock.lock();
-            }
-            if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
-                return its_stop.value();
-            }
+    while (receive_buffer_->next_message(result)) {
+        dispatching_ = true;
+        _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
+        routing->on_message(result.message_data_, result.message_size_, peer_data_);
+        _lock.lock(); // because next_message changes internal state -> lock
+        dispatching_ = false;
+        if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
+            cleanup_handler_t its_handler = std::move(cleanup_handler_);
+            bool const its_due_to_error = pending_cleanup_due_to_error_.value();
+            pending_cleanup_due_to_error_.reset();
+            _lock.unlock();
+            its_handler(its_due_to_error);
+            _lock.lock();
         }
-    } else {
-        while (receive_buffer_->next_message(result)) {
-            dispatching_ = true;
-            _lock.unlock(); // fine to unlock, because the caller needs to return, before we would schedule another read
-            routing->on_message(result.message_data_, result.message_size_, peer_data_);
-            _lock.lock(); // because next_message changes internal state -> lock
-            dispatching_ = false;
-            if (cleanup_handler_ && pending_cleanup_due_to_error_.has_value()) {
-                cleanup_handler_t its_handler = std::move(cleanup_handler_);
-                bool const its_due_to_error = pending_cleanup_due_to_error_.value();
-                pending_cleanup_due_to_error_.reset();
-                _lock.unlock();
-                its_handler(its_due_to_error);
-                _lock.lock();
-            }
-            if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
-                return its_stop.value();
-            }
+        if (auto const its_stop = check_stop_processing(); its_stop.has_value()) {
+            return its_stop.value();
         }
     }
 
@@ -636,15 +587,6 @@ void local_endpoint::send_cbk(boost::system::error_code const& _ec, [[maybe_unus
     return true;
 }
 
-void local_endpoint::assignment_timeout() {
-    std::unique_lock lock{mutex_};
-    if (own_ == VSOMEIP_CLIENT_UNSET) {
-        VSOMEIP_ERROR_P << " ";
-        escalate_internal(lock);
-        return;
-    }
-}
-
 void local_endpoint::receive_cbk(boost::system::error_code const& _ec, size_t _bytes) {
     if (_ec) {
         VSOMEIP_WARNING_P << "Escalating the error: " << _ec.message() << " socket > " << status();
@@ -665,11 +607,12 @@ bool local_endpoint::is_allowed() {
     };
     auto config = configuration_.lock();
     if (!config) {
+        VSOMEIP_WARNING_P << "Configuration unavailable, rejecting " << status_unlock();
         return end();
     }
     auto routing = routing_host_.lock();
     if (!routing) {
-        VSOMEIP_ERROR_P << "is_allowed: routing host unavailable, rejecting client 0x" << hex4(peer_data_.id_) << status_unlock();
+        VSOMEIP_ERROR_P << "Routing host unavailable, rejecting " << status_unlock();
         return end();
     }
     auto its_pm = routing->get_policy_manager();
@@ -723,8 +666,10 @@ void local_endpoint::start_flushing() {
         return;
     }
     if (is_value(state_).any_of(state_e::FAILED, state_e::STOPPED)) {
+        VSOMEIP_INFO_P << "Ignoring flush request, " << status_unlock();
         return;
     }
+    VSOMEIP_INFO_P << (is_flushing_ ? "Already flushing, " : "Start flushing, ") << status_unlock();
     is_flushing_ = true;
     if (state_ == state_e::INIT && cleanup_handler_) {
         // we are currently waiting for another connection attempt
@@ -815,8 +760,8 @@ local_endpoint::send<protocol::single_field_command_data<offer_type_e>>(protocol
                                                                         std::shared_ptr<trace::connector_impl> const&);
 template bool local_endpoint::send<protocol::assign_client_ack_command_data>(protocol::assign_client_ack_command_data const&,
                                                                              std::shared_ptr<trace::connector_impl> const&);
-template bool local_endpoint::send<protocol::single_field_command_data<pending_remote_offer_id_t>>(
-        protocol::single_field_command_data<pending_remote_offer_id_t> const&, std::shared_ptr<trace::connector_impl> const&);
+template bool local_endpoint::send<protocol::single_field_command_data<uint32_t>>(protocol::single_field_command_data<uint32_t> const&,
+                                                                                  std::shared_ptr<trace::connector_impl> const&);
 
 template bool local_endpoint::send<protocol::register_events_command_data>(protocol::register_events_command_data const&,
                                                                            std::shared_ptr<trace::connector_impl> const&);

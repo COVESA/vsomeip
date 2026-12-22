@@ -38,37 +38,19 @@ void read_data(const std::string& _in, T_& _out) {
 }
 
 policy_manager_impl::policy_manager_impl() :
-#ifndef VSOMEIP_DISABLE_SECURITY
     policy_enabled_(false), check_credentials_(false), allow_remote_clients_(true), check_whitelist_(false), policy_base_path_(""),
-    check_routing_credentials_(false),
-#endif // !VSOMEIP_DISABLE_SECURITY
-    is_configured_(false) {
-}
+    check_routing_credentials_(false), is_configured_(false) { }
 
 bool policy_manager_impl::is_enabled() const {
-#ifdef VSOMEIP_DISABLE_SECURITY
-    return false;
-#else
     return policy_enabled_;
-#endif
 }
 
 bool policy_manager_impl::is_audit() const {
-#ifdef VSOMEIP_DISABLE_SECURITY
-    return false;
-#else
     return !check_credentials_;
-#endif
 }
 
 bool policy_manager_impl::check_credentials(client_t _client, const vsomeip_sec_client_t* _sec_client) {
 
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_client;
-    (void)_sec_client;
-
-    return true;
-#else
     if (!policy_enabled_) {
         return true;
     }
@@ -115,16 +97,10 @@ bool policy_manager_impl::check_credentials(client_t _client, const vsomeip_sec_
                  << " : Check credentials failed" << security_mode_text;
 
     return !check_credentials_;
-#endif // VSOMEIP_DISABLE_SECURITY
 }
 
 bool policy_manager_impl::check_routing_credentials(const vsomeip_sec_client_t* _sec_client) const {
 
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_sec_client;
-
-    return true;
-#else
     uid_t its_uid(0);
     gid_t its_gid(0);
     bool is_known_uid_gid(false);
@@ -153,7 +129,6 @@ bool policy_manager_impl::check_routing_credentials(const vsomeip_sec_client_t* 
                  << "configured routing manager credentials do not match with routing manager credentials" << security_mode_text;
 
     return !check_routing_credentials_;
-#endif // VSOMEIP_DISABLE_SECURITY
 }
 
 void policy_manager_impl::set_routing_credentials(uid_t _uid, gid_t _gid, const std::string& _name) {
@@ -167,7 +142,6 @@ void policy_manager_impl::set_routing_credentials(uid_t _uid, gid_t _gid, const 
 }
 
 void policy_manager_impl::init_from_base(const policy_manager_impl& _base) {
-#ifndef VSOMEIP_DISABLE_SECURITY
     {
         // Deep copy: aliasing the base's policy objects would let one app's
         // update_security_policy() mutate the policies of every other app
@@ -202,7 +176,6 @@ void policy_manager_impl::init_from_base(const policy_manager_impl& _base) {
         policy_extension_paths_ = _base.policy_extension_paths_;
     }
     check_routing_credentials_ = _base.check_routing_credentials_;
-#endif // !VSOMEIP_DISABLE_SECURITY
     {
         std::scoped_lock src(_base.routing_credentials_mutex_);
         routing_credentials_ = _base.routing_credentials_;
@@ -213,15 +186,6 @@ void policy_manager_impl::init_from_base(const policy_manager_impl& _base) {
 bool policy_manager_impl::is_client_allowed(const vsomeip_sec_client_t* _sec_client, service_t _service, instance_t _instance,
                                             method_t _method, bool _is_request_service) const {
 
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_sec_client;
-    (void)_service;
-    (void)_instance;
-    (void)_method;
-    (void)_is_request_service;
-
-    return true;
-#else
     if (!policy_enabled_) {
         return true;
     }
@@ -321,18 +285,10 @@ bool policy_manager_impl::is_client_allowed(const vsomeip_sec_client_t* _sec_cli
                  << "/" << _method << security_mode_text;
 
     return !check_credentials_;
-#endif // VSOMEIP_DISABLE_SECURITY
 }
 
 bool policy_manager_impl::is_offer_allowed(const vsomeip_sec_client_t* _sec_client, service_t _service, instance_t _instance) const {
 
-#ifdef VSOMEIP_DISABLE_SECURITY
-    (void)_sec_client;
-    (void)_service;
-    (void)_instance;
-
-    return true;
-#else
     if (!policy_enabled_) {
         return true;
     }
@@ -391,10 +347,8 @@ bool policy_manager_impl::is_offer_allowed(const vsomeip_sec_client_t* _sec_clie
                  << hex4(_service) << "/" << hex4(_instance) << security_mode_text;
 
     return !check_credentials_;
-#endif // VSOMEIP_DISABLE_SECURITY
 }
 
-#ifndef VSOMEIP_DISABLE_SECURITY
 void policy_manager_impl::load(const configuration_element& _element, const bool _lazy_load) {
 
     load_policies(_element);
@@ -1204,7 +1158,5 @@ bool policy_manager_impl::parse_uid_gid(const byte_t*& _buffer, uint32_t& _buffe
     const auto its_policy = std::make_shared<policy>();
     return (its_policy && its_policy->deserialize_uid_gid(_buffer, _buffer_size, _uid, _gid));
 }
-
-#endif // !VSOMEIP_DISABLE_SECURITY
 
 } // namespace vsomeip_v3

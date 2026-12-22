@@ -54,29 +54,22 @@ class socket_manager : public std::enable_shared_from_this<socket_manager> {
 public:
     ~socket_manager();
     /**
-     * this function will assume that the next unknown
-     * io_context memory address is belongig to the passed in name.
+     * Associates @p _io with the application name it was created for
+     * (see fake_socket_factory::create_io_context()).
      * This mapping is used later to identify connections between different
      * applications.
      */
-    void add(std::string const& app);
+    void register_io_context(std::string const& _name, boost::asio::io_context* _io);
 
     /**
      * Because some sockets are not closed explicitly
      * (e.g. local_tcp_server_endpoint sockets that were connected to),
-     * this function guarantees that these sockets belonging to the application,
-     * do not try to use the io_context upon closing.
+     * this function guarantees that these sockets belonging to the io_context,
+     * do not try to use it upon closing.
      * Note that connected sockets (from other applications) are still receiving
      * connection errors.
      */
-    void clear_handler(std::string const& app);
-
-    /**
-     * Waits until either the timeout expires, or the name could be associated
-     * with the memory address of some boost::asio::io_context.
-     * @see socket_manager::add()
-     */
-    [[nodiscard]] bool await_assignment(std::string const& _app, std::chrono::milliseconds _timeout = std::chrono::seconds(3));
+    void clear_handler(boost::asio::io_context* _io);
 
     /**
      *
@@ -193,6 +186,24 @@ public:
      * This is useful to have control "how long" a client might act as if he would be suspended.
      **/
     void set_ignore_connections(std::string const& _app_name, bool _ignore_connections);
+
+    /**
+     * Holds every TCP connection attempt towards _ep until release_held_connections() is called.
+     **/
+    void hold_connections(boost::asio::ip::tcp::endpoint const& _ep);
+
+    /**
+     * Waits until at least one connection attempt towards _ep is held.
+     **/
+    [[nodiscard]] bool await_held_connection(boost::asio::ip::tcp::endpoint const& _ep,
+                                             std::chrono::milliseconds _timeout = std::chrono::seconds(3));
+
+    /**
+     * Stops holding connection attempts towards _ep and completes the held ones,
+     * either by connecting them or, if _error is set, by failing them with _error.
+     **/
+    void release_held_connections(boost::asio::ip::tcp::endpoint const& _ep,
+                                  std::optional<boost::system::error_code> _error = std::nullopt);
 
     /**
      * Adds the provided ip address to the group of ips that should not be able to connect
@@ -629,7 +640,7 @@ private:
                                      std::vector<std::shared_ptr<fake_socket_handle>>& _keep_alive,
                                      std::scoped_lock<std::mutex> const& _lock);
 
-    void try_add(boost::asio::io_context* _io, fd_t _fd, char const* _type);
+    void add_fd(boost::asio::io_context* _io, fd_t _fd, char const* _type);
 
     std::shared_ptr<app_connection> get_or_create_connection(std::string const& _client, std::string const& _server);
 
@@ -637,6 +648,13 @@ private:
         udp_party sender_;
         udp_party receiver_;
         std::shared_ptr<data_pipe> pipe_;
+    };
+
+    /// A connection attempt parked by hold_connections(), completed by release_held_connections().
+    struct held_connection {
+        boost::asio::ip::tcp::endpoint endpoint_;
+        std::weak_ptr<fake_socket_handle> socket_;
+        connect_handler handler_;
     };
 
     /// Must be called with mtx_ held. Returns the app name owning the socket bound to _ep, if any.
@@ -661,7 +679,6 @@ private:
 
     mutable std::mutex mtx_;
     bool react_on_unassigned_udp_port_{false};
-    std::condition_variable assignment_cv_;
     std::condition_variable connectable_cv_;
     std::condition_variable multicast_join_cv_;
     std::atomic<fd_t> next_fd_{1};
@@ -681,7 +698,7 @@ private:
     // the socket_manager will be notified once the io_context is destroyed,
     // which is then used to ensure that the referenced io_context (that is now invalid),
     // is no longer used to schedule any other task.
-    std::map<std::string, std::unique_ptr<boost::asio::steady_timer>> timers_;
+    std::map<boost::asio::io_context*, std::unique_ptr<boost::asio::steady_timer>> timers_;
 
     std::map<std::string, vsomeip_sec_client_t> app_name_to_identity_;
     std::map<std::string, size_t> app_name_to_ignore_connections_count_;
@@ -696,6 +713,9 @@ private:
     std::map<boost::asio::ip::address, bool> block_udp_messages_;
     std::vector<udp_pipe_rule> udp_pipe_rules_;
     std::set<std::string> connections_to_ignore_;
+    std::set<boost::asio::ip::tcp::endpoint> connections_to_hold_;
+    std::map<boost::asio::ip::tcp::endpoint, std::vector<held_connection>> held_connections_;
+    std::condition_variable held_connections_cv_;
     std::set<boost::asio::ip::address> ignored_networks_;
     std::set<std::string> fail_on_bind_;
     std::set<std::string> fail_on_uds_bind_;

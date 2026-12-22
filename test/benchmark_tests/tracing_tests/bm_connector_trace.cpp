@@ -38,6 +38,7 @@
 #include <vsomeip/primitive_types.hpp>
 
 #include "../../../implementation/tracing/include/connector_impl.hpp"
+#include "../../../implementation/tracing/include/header.hpp"
 #include "../../../implementation/configuration/include/trace.hpp"
 #include "../../../implementation/logger/include/logger_impl.hpp"
 
@@ -52,7 +53,7 @@ using vsomeip_v3::instance_t;
 using vsomeip_v3::method_t;
 using vsomeip_v3::service_t;
 
-constexpr uint16_t TRACE_HEADER_SIZE = 10; // VSOMEIP_TRACE_HEADER_SIZE
+constexpr uint16_t TRACE_HEADER_SIZE = VSOMEIP_TRACE_HEADER_SIZE;
 
 // The connector clips the traced payload to this many bytes (see trace()), so a
 // ~100 KB input message is formatted up to this size only.

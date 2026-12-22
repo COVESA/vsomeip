@@ -34,6 +34,8 @@ public:
         std::_Exit(EXIT_FACTORY_DESTROYED);
     }
 
+    std::unique_ptr<boost::asio::io_context> create_io_context(std::string const& _name) override { return impl_.create_io_context(_name); }
+
 #if defined(__linux__)
     std::shared_ptr<abstract_netlink_connector> create_netlink_connector(boost::asio::io_context& _io,
                                                                          const boost::asio::ip::address& _address,
