@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 #include <vsomeip/primitive_types.hpp>
 
 #include "../../../implementation/message/include/deserializer.hpp"
@@ -282,6 +284,9 @@ TEST(deserialize_test, look_ahead_for_uint8) {
     ASSERT_TRUE(its_deserializer->look_ahead(3, look_ahead_byte_));
     ASSERT_EQ(look_ahead_byte_, byte4);
     ASSERT_NE(look_ahead_byte_, byte1);
+
+    ASSERT_FALSE(its_deserializer->look_ahead(4, look_ahead_byte_));
+    ASSERT_FALSE(its_deserializer->look_ahead(std::numeric_limits<size_t>::max(), look_ahead_byte_));
 }
 
 TEST(deserialize_test, look_ahead_for_uint16) {
@@ -314,6 +319,9 @@ TEST(deserialize_test, look_ahead_for_uint16) {
     ASSERT_TRUE(its_deserializer->look_ahead(2, look_ahead_uint16_));
     ASSERT_EQ(look_ahead_uint16_, uint16_3);
     ASSERT_NE(look_ahead_uint16_, uint16_1);
+
+    ASSERT_FALSE(its_deserializer->look_ahead(3, look_ahead_uint16_));
+    ASSERT_FALSE(its_deserializer->look_ahead(std::numeric_limits<size_t>::max(), look_ahead_uint16_));
 }
 
 TEST(deserialize_test, look_ahead_for_uint32) {
@@ -339,6 +347,33 @@ TEST(deserialize_test, look_ahead_for_uint32) {
     ASSERT_TRUE(its_deserializer->look_ahead(1, look_ahead_uint32_));
     ASSERT_EQ(look_ahead_uint32_, uint32_2);
     ASSERT_NE(look_ahead_uint32_, uint32_1);
+
+    ASSERT_FALSE(its_deserializer->look_ahead(2, look_ahead_uint32_));
+    ASSERT_FALSE(its_deserializer->look_ahead(std::numeric_limits<size_t>::max() - 1, look_ahead_uint32_));
+}
+
+TEST(deserialize_test, look_ahead_short_buffer) {
+    vsomeip_v3::byte_t u8_val_ = 0;
+    uint16_t u16_val_ = 0;
+    uint32_t u32_val_ = 0;
+
+    auto empty_des_ = std::make_unique<vsomeip_v3::deserializer>(nullptr, 0, buffer_shrink_threshold);
+    ASSERT_FALSE(empty_des_->look_ahead(0, u8_val_));
+    ASSERT_FALSE(empty_des_->look_ahead(0, u16_val_));
+    ASSERT_FALSE(empty_des_->look_ahead(0, u32_val_));
+
+    std::array<vsomeip_v3::byte_t, 1> one_byte_{byte1};
+    auto one_des_ = std::make_unique<vsomeip_v3::deserializer>(one_byte_.data(), one_byte_.size(), buffer_shrink_threshold);
+    ASSERT_TRUE(one_des_->look_ahead(0, u8_val_));
+    ASSERT_FALSE(one_des_->look_ahead(1, u8_val_));
+    ASSERT_FALSE(one_des_->look_ahead(0, u16_val_));
+    ASSERT_FALSE(one_des_->look_ahead(0, u32_val_));
+
+    std::array<vsomeip_v3::byte_t, 3> three_bytes_{byte1, byte2, byte3};
+    auto three_des_ = std::make_unique<vsomeip_v3::deserializer>(three_bytes_.data(), three_bytes_.size(), buffer_shrink_threshold);
+    ASSERT_TRUE(three_des_->look_ahead(1, u16_val_));
+    ASSERT_FALSE(three_des_->look_ahead(2, u16_val_));
+    ASSERT_FALSE(three_des_->look_ahead(0, u32_val_));
 }
 
 TEST(deserialize_test, deserialize_message) {

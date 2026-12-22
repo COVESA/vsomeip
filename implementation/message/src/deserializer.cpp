@@ -122,7 +122,7 @@ bool deserializer::deserialize(std::vector<uint8_t>& _value) {
 }
 
 bool deserializer::look_ahead(size_t _index, uint8_t& _value) const {
-    if (_index > remaining_) {
+    if (_index >= remaining_) {
         return false;
     }
 
@@ -132,7 +132,7 @@ bool deserializer::look_ahead(size_t _index, uint8_t& _value) const {
 }
 
 bool deserializer::look_ahead(size_t _index, uint16_t& _value) const {
-    if (_index + 1 > remaining_) {
+    if (remaining_ < 2 || _index > remaining_ - 2) {
         return false;
     }
 
@@ -143,7 +143,7 @@ bool deserializer::look_ahead(size_t _index, uint16_t& _value) const {
 }
 
 bool deserializer::look_ahead(size_t _index, uint32_t& _value) const {
-    if (_index + 3 > remaining_) {
+    if (remaining_ < 4 || _index > remaining_ - 4) {
         return false;
     }
 
