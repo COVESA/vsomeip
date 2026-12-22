@@ -26,7 +26,14 @@ jobs:
       - name: install dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y googletest asciidoc source-highlight doxygen graphviz libbenchmark-dev
+          sudo apt-get install -y googletest asciidoc source-highlight doxygen graphviz
+
+      # the distro package is too old (no benchmark::CreateDefaultDisplayReporter)
+      - name: install google benchmark
+        run: |
+          git clone --depth 1 --branch v1.9.1 https://github.com/google/benchmark.git ${{ runner.temp }}/benchmark
+          cmake -S ${{ runner.temp }}/benchmark -B ${{ runner.temp }}/benchmark/build -DBENCHMARK_ENABLE_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          sudo cmake --build ${{ runner.temp }}/benchmark/build --target install -j
 
       - name: Run CMake config
         run: cmake -Bbuild -DBOOST_ROOT=/home/runner/boost/boost/ -DGTEST_ROOT=/usr/src/googletest
