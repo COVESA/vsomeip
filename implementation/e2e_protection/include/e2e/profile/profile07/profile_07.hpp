@@ -20,11 +20,16 @@ const uint8_t PROFILE_07_COUNTER_OFFSET = 12;
 const uint8_t PROFILE_07_DATAID_OFFSET = 16;
 const uint8_t PROFILE_07_CRC_OFFSET = 0;
 
+const size_t PROFILE_07_HEADER_SIZE = 20;
+
 struct profile_config;
 
 class profile_07 {
 public:
     static uint64_t compute_crc(const profile_config& _config, const e2e_buffer& _buffer);
+
+    // Checks the configured length limits and that the E2E header fits into the buffer
+    static bool is_buffer_length_valid(const profile_config& _config, const e2e_buffer& _buffer);
 };
 
 // [SWS_E2E_00200]
