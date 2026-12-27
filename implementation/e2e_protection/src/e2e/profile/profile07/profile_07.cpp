@@ -23,6 +23,13 @@ uint64_t profile_07::compute_crc(const profile_config& _config, const e2e_buffer
     return computed_crc;
 }
 
+bool profile_07::is_buffer_length_valid(const profile_config& _config, const e2e_buffer& _buffer) {
+
+    const auto its_length = _buffer.size();
+    return its_length >= _config.min_data_length_ && its_length <= _config.max_data_length_ && its_length >= PROFILE_07_HEADER_SIZE
+            && _config.offset_ <= its_length - PROFILE_07_HEADER_SIZE;
+}
+
 } // namespace profile07
 } // namespace e2e
 } // namespace vsomeip_v3

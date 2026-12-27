@@ -15,6 +15,7 @@ add_subdirectory(security_tests)
 add_subdirectory(tracing_tests)
 add_subdirectory(utility_tests)
 add_subdirectory(configuration_tests)
+add_subdirectory(e2e_tests)
 
 if (NOT WIN32)
 add_subdirectory(netlink_tests)

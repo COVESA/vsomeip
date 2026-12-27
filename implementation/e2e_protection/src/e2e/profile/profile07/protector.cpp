@@ -42,7 +42,7 @@ void protector::protect(e2e_buffer& _buffer, instance_t _instance) {
 
 bool protector::verify_inputs(e2e_buffer& _buffer) {
 
-    return (_buffer.size() >= config_.min_data_length_ && _buffer.size() <= config_.max_data_length_);
+    return profile_07::is_buffer_length_valid(config_, _buffer);
 }
 
 uint32_t protector::get_counter(instance_t _instance) const {

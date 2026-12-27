@@ -56,8 +56,7 @@ void profile_07_checker::check(const e2e_buffer& _buffer, instance_t _instance,
 
 bool profile_07_checker::verify_input(const e2e_buffer& _buffer) const {
 
-    auto its_length = _buffer.size();
-    return (its_length >= config_.min_data_length_ && its_length <= config_.max_data_length_);
+    return profile_07::is_buffer_length_valid(config_, _buffer);
 }
 
 bool profile_07_checker::verify_counter(instance_t _instance, uint32_t _received_counter) {
